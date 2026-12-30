@@ -77,6 +77,7 @@ kata_submit() {
       kata_submit_restack "$branch" "$requested_base"
     fi
     kata_submit_format
+    kata_submit_refuse_ignored_intent "$branch"
     if [ -n "$task_epic" ]; then
       base_args=(--base-branch "epic/$task_epic" --skip lint)
       printf 'Submitting %s as a task of epic/%s.\n' "$branch" "$task_epic" >&2
@@ -109,6 +110,16 @@ kata_submit() {
   fi
   rm -f "$output"
   return "$status"
+}
+
+kata_submit_refuse_ignored_intent() {
+  local branch=$1 head run
+  head=$(git rev-parse HEAD)
+  run=$(no-mistakes axi status 2>/dev/null) || return 0
+  grep -qxF "  branch: $branch" <<<"$run" || return 0
+  grep -qx '  status: running' <<<"$run" || return 0
+  grep -qE "^ +(head_sha|submitted_head): \"?$head\"?$" <<<"$run" || return 0
+  kata_error "No Mistakes is already running on this commit and would ignore a new intent, so nothing was submitted. To follow that run, use kata submit with no arguments. If the request changed, make a commit first (git commit --allow-empty works), then submit again."
 }
 
 kata_submit_report_behind() {
