@@ -12,7 +12,7 @@ kata_usage() {
     guide) echo "Usage: kata guide [route|epic|stack|submit]" ;;
     start) echo "Usage: kata start <branch> [--from <layer-below>] [directory] | kata start --epic <epic> <task> [directory]" ;;
     stack) echo "Usage: kata stack [status] | kata stack restack [<layer-below>] | kata stack pending <note> | kata stack clear" ;;
-    epic) echo "Usage: kata epic start <epic> | kata epic submit <epic> | kata epic status <epic>" ;;
+    epic) echo "Usage: kata epic start <epic> | kata epic submit [--review] <epic> | kata epic status <epic>" ;;
     submit) echo "Usage: kata submit [--force] [--base <layer-below>] [--] '<what the user asked for>' | kata submit [--force] [--base <layer-below>] --intent-file <path> | kata submit (reattach to the branch's run)" ;;
     status) echo "Usage: kata status [PR number] | kata status --all [dirs...]" ;;
     land) echo "Usage: kata land <PR number> <full reviewed head SHA> [<PR number> <full reviewed head SHA>...] (stack layers bottom to top, or a task PR into its integration branch)" ;;

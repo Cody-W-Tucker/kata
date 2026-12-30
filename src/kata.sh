@@ -10,7 +10,7 @@ Commands:
   stack restack [<layer>]             Rebase the current layer onto the layer below it, or onto a new one
   stack pending <note> | clear        Record or clear dependent work that blocks submitting
   epic start <epic>                   Create epic/<epic> from the default branch and push it
-  epic submit <epic>                  Open the epic PR into the default branch with its merged task intents
+  epic submit [--review] <epic>       Open the epic PR into the default branch with its merged task intents
   epic status <epic>                  List the epic's tasks with their PR and state
   submit '<what the user asked for>'  Submit committed work to No Mistakes
   submit --intent-file <path>         Submit it with a longer intent written to a file
