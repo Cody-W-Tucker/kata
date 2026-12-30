@@ -149,7 +149,7 @@ kata_status() {
   if jq -e '.base.ref == .base.repo.default_branch' <<<"$pr" >/dev/null; then
     if jq -e '.state == "open" and (.draft | not)' <<<"$pr" >/dev/null; then
       printf 'Review: https://github.com/%s/compare/%s...%s\n' "$repo" "$(kata_compare_ref "$(jq -r '.base.ref' <<<"$pr")")" "$(kata_compare_ref "$ref")"
-      printf 'When merging is authorized: kata land %s %s\n' "$number" "$sha"
+      printf 'To merge, unless the person asked to review: kata land %s %s\n' "$number" "$sha"
     else
       printf 'Not ready to land: the PR must be open, ready for review and aimed at the default branch.\n'
     fi
@@ -183,6 +183,6 @@ kata_status() {
   else
     printf 'Stack of %s PRs on %s, bottom to top.\n' $((${#layers[@]} / 2 + 1)) "$default"
     printf 'Review the whole stack: https://github.com/%s/compare/%s...%s\n' "$repo" "$(kata_compare_ref "$default")" "$(kata_compare_ref "$ref")"
-    printf 'When merging the whole stack is authorized: kata land %s %s %s\n' "${layers[*]}" "$number" "$sha"
+    printf 'To merge the whole stack, unless the person asked to review: kata land %s %s %s\n' "${layers[*]}" "$number" "$sha"
   fi
 }
