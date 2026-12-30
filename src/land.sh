@@ -1,17 +1,17 @@
-kata_finish_check_landed() {
+kata_land_check_landed() {
   local pr=$1 sha=$2
   jq -e --arg sha "$sha" '.head.sha == $sha' <<<"$pr" >/dev/null ||
     kata_error "PR #$(jq -r '.number' <<<"$pr") merged, but GitHub now shows its head as $(jq -r '.head.sha' <<<"$pr"), not the reviewed $sha. A commit pushed while the merge ran is not in $base, but someone may also have merged a different head, so compare $base with $(jq -r '.head.sha' <<<"$pr") before removing the branch."
 }
 
-kata_finish_confirm() {
+kata_land_confirm() {
   local i pr merged missing=()
   for i in "${!numbers[@]}"; do
     pr=$(kata_gh_pull "$repo" "${numbers[i]}") ||
       kata_error "Could not confirm with GitHub whether PR #${numbers[i]} merged. Run the same command again: it continues from whatever landed."
     merged=$(jq -r '.merged' <<<"$pr")
     if [ "$merged" = true ]; then
-      kata_finish_check_landed "$pr" "${shas[i]}"
+      kata_land_check_landed "$pr" "${shas[i]}"
     else
       missing+=("#${numbers[i]}")
     fi
@@ -20,7 +20,7 @@ kata_finish_confirm() {
     kata_error "GitHub shows ${missing[*]} as not merged (see above). Run the same command again to retry; if a stack never merges, check that stacked pull requests are enabled in the settings of $repo."
 }
 
-kata_finish_merge_stack() {
+kata_land_merge_stack() {
   local top=$1 sha=$2 answer uuid status tries=0
   answer=$(gh api --hostname github.com --method PUT "repos/$repo/pulls/$top/merge-async" \
     -f merge_method=squash -f "sha=$sha") || return 1
@@ -43,8 +43,8 @@ kata_finish_merge_stack() {
   done
 }
 
-kata_finish_land() {
-  if [ "$part" = true ]; then
+kata_land_merge() {
+  if [ "$task" = true ]; then
     project protect --passed --gate "${shas[0]}"
   else
     project protect --passed "${shas[@]}"
@@ -53,26 +53,26 @@ kata_finish_land() {
     top_child=$(gh api --hostname github.com "repos/$repo/pulls?state=open&base=$(jq -rn --arg v "${heads[-1]}" '$v | @uri')&per_page=100" --jq '.[0].number // empty') ||
       kata_error "Could not ask GitHub which PRs sit above ${heads[-1]}, so this command merged nothing. Run it again."
     if [ -n "$top_child" ] || [ -n "$(kata_stack_children "${heads[-1]}")" ]; then
-      kata_stack_refuse_finish "${numbers[-1]}" "${heads[-1]}" "$top_child"
+      kata_stack_refuse_land "${numbers[-1]}" "${heads[-1]}" "$top_child"
     fi
   fi
   if [ "${#numbers[@]}" -eq 1 ]; then
     result=$(gh api --hostname github.com --method PUT "repos/$repo/pulls/${numbers[0]}/merge" -f merge_method=squash -f "sha=${shas[0]}") || result=""
-    jq -e '.merged == true' <<<"$result" >/dev/null 2>&1 || kata_finish_confirm
+    jq -e '.merged == true' <<<"$result" >/dev/null 2>&1 || kata_land_confirm
   else
     GH_REPO=$repo gh-stack link --base "$base" "${numbers[@]}" >&2 ||
       kata_error "Could not link PRs ${numbers[*]} into a stack on GitHub, so nothing was merged."
-    kata_finish_merge_stack "${numbers[-1]}" "${shas[-1]}" ||
+    kata_land_merge_stack "${numbers[-1]}" "${shas[-1]}" ||
       printf 'GitHub reported a problem merging the stack, so checking what landed.\n' >&2
-    kata_finish_confirm
+    kata_land_confirm
   fi
 }
 
-kata_finish() {
-  [ "$#" -ge 2 ] && [ $(($# % 2)) -eq 0 ] || kata_error "$(kata_usage finish)"
-  local numbers=() shas=() heads=() repo pr base expected head head_ref primary result worktree i n top_child part=false sprint_goal="" actual_base landed=0
+kata_land() {
+  [ "$#" -ge 2 ] && [ $(($# % 2)) -eq 0 ] || kata_error "$(kata_usage land)"
+  local numbers=() shas=() heads=() repo pr base expected head head_ref primary result worktree i n top_child task=false task_epic="" actual_base landed=0
   while [ "$#" -gt 0 ]; do
-    [[ "$1" =~ ^[1-9][0-9]*$ && "$2" =~ ^[0-9a-f]{40}$ ]] || kata_error "$(kata_usage finish)"
+    [[ "$1" =~ ^[1-9][0-9]*$ && "$2" =~ ^[0-9a-f]{40}$ ]] || kata_error "$(kata_usage land)"
     for n in ${numbers[@]+"${numbers[@]}"}; do
       [ "$n" != "$1" ] || kata_error "PR #$1 is listed twice."
     done
@@ -91,27 +91,29 @@ kata_finish() {
       expected=$base
     fi
     actual_base=$(jq -r '.base.ref // empty' <<<"$pr")
+    kata_epic_refuse_sprint "$actual_base"
     head=$(jq -er --arg repo "$repo" 'select((.head.repo.full_name | ascii_downcase) == ($repo | ascii_downcase)) | .head.ref' <<<"$pr") ||
       head=""
     head_ref=$(jq -er '.head.ref' <<<"$pr") || head_ref=""
-    sprint_goal=""
+    task_epic=""
     if [ -n "$head_ref" ]; then
-      sprint_goal=$(kata_sprint_of "$head_ref")
-      if [ -n "$sprint_goal" ] && [ -z "$head" ]; then
-        kata_error "PR #${numbers[i]} comes from another repository; a sprint part must come from this repository, so nothing was merged."
+      kata_epic_refuse_sprint "$head_ref"
+      task_epic=$(kata_epic_of "$head_ref")
+      if [ -n "$task_epic" ] && [ -z "$head" ]; then
+        kata_error "PR #${numbers[i]} comes from another repository; a task must come from this repository, so nothing was merged."
       fi
-      if [ -n "$sprint_goal" ] && [ "$actual_base" != "sprint/$sprint_goal" ]; then
-        kata_error "PR #${numbers[i]} is a sprint part and must be aimed at its recorded sprint branch sprint/$sprint_goal, not $actual_base."
+      if [ -n "$task_epic" ] && [ "$actual_base" != "epic/$task_epic" ]; then
+        kata_error "PR #${numbers[i]} is a task PR and must be aimed at its recorded integration branch epic/$task_epic, not $actual_base."
       fi
-      if [ "${#numbers[@]}" -eq 1 ] && [ -n "$sprint_goal" ]; then
-        part=true
+      if [ "${#numbers[@]}" -eq 1 ] && [ -n "$task_epic" ]; then
+        task=true
         base=$actual_base
         expected=$base
       fi
     fi
     if jq -e --arg base "$expected" --argjson stack "$([ "${#numbers[@]}" -gt 1 ] && echo true || echo false)" \
       '.merged == true and ($stack or .base.ref == $base)' <<<"$pr" >/dev/null; then
-      kata_finish_check_landed "$pr" "${shas[i]}"
+      kata_land_check_landed "$pr" "${shas[i]}"
       landed=$((landed + 1))
       heads+=("$head")
       expected=$head
@@ -121,8 +123,8 @@ kata_finish() {
       '.state == "open" and (.draft | not) and .base.ref == $base and .head.sha == $sha' <<<"$pr" >/dev/null; then
       [ "$landed" -eq 0 ] || break
       if [ "${#numbers[@]}" -eq 1 ]; then
-        if [ "$part" = true ]; then
-          kata_error "The PR must be open, ready for review, aimed at its recorded sprint branch $base, and still at the reviewed SHA."
+        if [ "$task" = true ]; then
+          kata_error "The PR must be open, ready for review, aimed at its recorded integration branch $base, and still at the reviewed SHA."
         fi
         kata_error "The PR must be open, ready for review, aimed at the default branch, and still at the reviewed SHA."
       fi
@@ -138,14 +140,14 @@ kata_finish() {
   if [ "$landed" -eq "${#numbers[@]}" ]; then
     printf 'GitHub had already merged this at the reviewed head; finishing the remaining steps.\n' >&2
   elif [ "$landed" -gt 0 ]; then
-    kata_error "GitHub already merged $landed of these ${#numbers[@]} PRs, so this command merged nothing. Restack the rest onto $base with kata stack restack $base, then ship them again."
+    kata_error "GitHub already merged $landed of these ${#numbers[@]} PRs, so this command merged nothing. Restack the rest onto $base with kata stack restack $base, then submit them again."
   else
-    kata_finish_land
+    kata_land_merge
   fi
   for n in "${numbers[@]}"; do
     printf 'Merged https://github.com/%s/pull/%s\n' "$repo" "$n"
   done
-  if [ "$part" = false ]; then
+  if [ "$task" = false ]; then
     if kata_update_primary "$primary" "$base"; then
       kata_after_merge "$primary"
     elif [ -f "$primary/flake.nix" ]; then
@@ -157,7 +159,7 @@ kata_finish() {
     [ -n "$head" ] || continue
     worktree=$(kata_worktree_of "$primary" "$head")
     if [ -n "$worktree" ]; then
-      if [ "$part" = true ]; then
+      if [ "$task" = true ]; then
         printf 'The work for this PR is still in %s on %s. Remove both with kata remove %q %s; it refuses when they hold anything the PR lacks.\n' \
           "$worktree" "$head" "$head" "${shas[i]}"
       else

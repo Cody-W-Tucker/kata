@@ -1,0 +1,23 @@
+# Epic
+
+An epic delivers a goal made of many tasks as one pull request from `epic/<epic>` into the default branch, built from task pull requests that merge into the integration branch as each task lands. The main agent is the orchestrator; each task goes to its own subagent.
+
+## Orchestrator
+
+1. Start the epic with `kata epic start <epic>`, where `<epic>` is lowercase-hyphenated. It creates `epic/<epic>` from the latest default branch and pushes it to origin.
+2. Split the goal into tasks, each small enough for one subagent to own end to end. Start independent tasks in parallel, and start a dependent task only after the task it needs has landed.
+3. Brief each task's subagent with its task, its worktree command `kata start --epic <epic> <task>` (which creates `task/<epic>/<task>` from the latest `origin/epic/<epic>` with its own worktree and records the epic as its base), the instruction to submit and babysit its own run to landing, and the requirement to report what landed, what was verified and what is open.
+4. Tasks land in `epic/<epic>` as soon as they reach checks-passed, without asking the person. The orchestrator is the only agent that talks to the person or touches the default branch: when a task brings an `ask-user` finding to it, relay that finding to the person and brief the person's answer back to the task, rather than answering it itself, apart from the automatic `test` pause approval `submit.md` allows.
+5. Track the tasks with `kata epic status <epic>`, which lists each task's branch, pull request and state.
+6. Decide the goal is met when every task the goal needs has landed in `epic/<epic>` and their work together delivers what the person asked for. Then run `kata epic submit <epic>`. It opens the one pull request from `epic/<epic>` into the default branch with the full pipeline, so lint runs here once; its intent lists every merged task's pull request and intent and states that decisions already answered on task pull requests, including roots and needs raised by review, are settled.
+7. The epic pull request waits for the person's review and authorization. Bring its `ask-user` findings to the person, give the person the review link `kata status` prints at checks-passed, and merge it with the `kata land` command from `kata status` only when the person authorizes it.
+
+## Subagent
+
+Each subagent owns one task end to end, in its own worktree:
+
+1. Work in the worktree `kata start --epic <epic> <task>` creates, and commit there.
+2. Run `kata submit` with the intent for your task. It runs the light steps (review, test, document, push, pr, ci) with the task's pull request targeting `epic/<epic>`; lint runs once, on the epic pull request. Repository checks still run on every task, so keep heavy work in lint.
+3. Answer your run's fix pauses and read every commit the pipeline adds. Only the orchestrator talks to the person and touches the default branch: bring any `ask-user` finding to it. If a wait expires, reattach with `kata submit` and no arguments. Stay with the run until the task lands.
+4. When the task reaches checks-passed, run the `kata land <PR> <sha>` command `kata status` prints. Tasks merge into `epic/<epic>` without asking the person.
+5. Report what landed, what was verified and what is open.

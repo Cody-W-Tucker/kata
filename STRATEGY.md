@@ -10,8 +10,8 @@ Kiwari answers "is it good?" and Kata answers "what happens next?".
 
 ## What belongs here
 
-- Goals and tasks: opening a goal, planning it, recording what depends on what, and naming the next step.
-- The moves of a change: start, submit, status, land and clean up, for one change, a stack or a goal with many tasks.
+- Epics and tasks: opening an epic for a goal, planning it, recording what depends on what, and naming the next step.
+- The moves of a change: start, submit, status, land and clean up, for one change, a stack or an epic with many tasks.
 - Questions for the person, and the policy for approvals and merges.
 
 ## What stays in Kiwari
@@ -21,8 +21,8 @@ Kiwari answers "is it good?" and Kata answers "what happens next?".
 
 ## Boundaries
 
-- Kata calls Kiwari. Kiwari never calls Kata and knows nothing about goals.
+- Kata calls Kiwari. Kiwari never calls Kata and knows nothing about epics.
 - Kata saves only what nothing else knows. Whether a change is green or landed is read from No Mistakes and GitHub.
-- A question pauses the task that raised it, not the whole goal.
+- A question pauses the task that raised it, not the whole epic.
 - Work can continue from saved state after the session that started it ends.
-- Inside Kata, names stay plain: goal, task, submit, land.
+- Inside Kata, names follow common industry terms: epic, task, stack, submit, land. "Gate" means a check that must pass, nothing else.

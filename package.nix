@@ -40,10 +40,10 @@ writeShellApplication {
     ./src/common.sh
     ./src/start.sh
     ./src/stack.sh
-    ./src/sprint.sh
-    ./src/ship.sh
+    ./src/epic.sh
+    ./src/submit.sh
     ./src/status.sh
-    ./src/finish.sh
+    ./src/land.sh
     ./src/remove.sh
     ./src/guide.sh
     ./src/kata.sh

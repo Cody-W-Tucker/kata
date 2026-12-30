@@ -80,15 +80,15 @@ kata_stack_started() {
     stack "$(printf '%s\n' "${default#origin/}" "$below" "$branch" | jq -r -R -s 'split("\n") | map(select(length > 0)) | join(" <- ")')"
 }
 
-kata_stack_shipped() {
+kata_stack_submitted() {
   local layer=$1 remote=$2 local_sha
   [ -n "$remote" ] || return 1
   local_sha=$(git rev-parse --verify --quiet "refs/heads/$layer^{commit}" || true)
-  [ -z "$local_sha" ] || ! kata_stack_unshipped "$local_sha" "$remote"
+  [ -z "$local_sha" ] || ! kata_stack_unsubmitted "$local_sha" "$remote"
 }
 
 kata_stack_passed() {
-  local branch=$1 above tip layer remote stale=() unshipped=() top=""
+  local branch=$1 above tip layer remote stale=() unsubmitted=() top=""
   above=$(kata_stack_above "$branch")
   if [ -z "$above" ]; then
     [ -n "$(kata_stack_parent_of "$branch")" ] || return 0
@@ -102,14 +102,14 @@ kata_stack_passed() {
     remote=$(kata_stack_remote "$layer") || return 1
     if [ -n "$remote" ] && ! git merge-base --is-ancestor "$tip" "$remote"; then
       stale+=("$layer")
-    elif ! kata_stack_shipped "$layer" "$remote"; then
-      unshipped+=("$layer")
+    elif ! kata_stack_submitted "$layer" "$remote"; then
+      unsubmitted+=("$layer")
     fi
   done <<<"$above"
   if [ "${#stale[@]}" -gt 0 ]; then
     kata_stack_say changed layer "$branch" above "$(printf '%s\n' "${stale[@]}" | kata_stack_join)"
-  elif [ "${#unshipped[@]}" -gt 0 ]; then
-    kata_stack_say passed layer "$branch" next "${unshipped[0]}" worktree "$(kata_stack_place "${unshipped[0]}")"
+  elif [ "${#unsubmitted[@]}" -gt 0 ]; then
+    kata_stack_say passed layer "$branch" next "${unsubmitted[0]}" worktree "$(kata_stack_place "${unsubmitted[0]}")"
   else
     kata_stack_say passed-below layer "$branch" top "$top" worktree "$(kata_stack_place "$top")"
   fi
@@ -121,27 +121,27 @@ kata_stack_place() {
   printf '%s\n' "${worktree:-a worktree of $1}"
 }
 
-kata_stack_refuse_finish() {
+kata_stack_refuse_land() {
   local number=$1 branch=$2 child_pr=$3 above layer remote list=() next="" top=""
   above=$(kata_stack_above "$branch")
   if [ -z "$above" ]; then
-    kata_error "$(kata_stack_say finish-elsewhere number "$number" child "$child_pr")"
+    kata_error "$(kata_stack_say land-elsewhere number "$number" child "$child_pr")"
   fi
   while IFS= read -r layer; do
     top=$layer
     remote=$(kata_stack_remote "$layer")
-    if kata_stack_shipped "$layer" "$remote"; then
+    if kata_stack_submitted "$layer" "$remote"; then
       list+=("$layer")
     else
-      list+=("$layer (not shipped)")
+      list+=("$layer (not submitted)")
       next=${next:-$layer}
     fi
   done <<<"$above"
   above=$(printf '%s\n' "${list[@]}" | kata_stack_join)
   if [ -n "$next" ]; then
-    kata_error "$(kata_stack_say finish-unshipped number "$number" above "$above" next "$next" worktree "$(kata_stack_place "$next")")"
+    kata_error "$(kata_stack_say land-unsubmitted number "$number" above "$above" next "$next" worktree "$(kata_stack_place "$next")")"
   fi
-  kata_error "$(kata_stack_say finish-lower number "$number" above "$above" top "$top" worktree "$(kata_stack_place "$top")")"
+  kata_error "$(kata_stack_say land-lower number "$number" above "$above" top "$top" worktree "$(kata_stack_place "$top")")"
 }
 
 kata_stack_print_status() {
@@ -170,7 +170,7 @@ kata_stack_remote() {
   printf '%s\n' "$sha"
 }
 
-kata_stack_unshipped() {
+kata_stack_unsubmitted() {
   local local_sha=$1 remote_sha=$2 lacking
   git merge-base --is-ancestor "$local_sha" "$remote_sha" && return 1
   lacking=$(kata_commits_without_patch . "$remote_sha" "$local_sha") || return 0
@@ -181,7 +181,7 @@ kata_stack_tip() {
   local layer=$1 local_sha remote_sha
   local_sha=$(git rev-parse --verify --quiet "refs/heads/$layer^{commit}" || true)
   remote_sha=$(kata_stack_remote "$layer")
-  if [ -n "$remote_sha" ] && { [ -z "$local_sha" ] || ! kata_stack_unshipped "$local_sha" "$remote_sha"; }; then
+  if [ -n "$remote_sha" ] && { [ -z "$local_sha" ] || ! kata_stack_unsubmitted "$local_sha" "$remote_sha"; }; then
     printf '%s\n' "$remote_sha"
   elif [ -n "$local_sha" ]; then
     printf '%s\n' "$local_sha"
@@ -201,6 +201,8 @@ kata_stack_record_parent() {
 
 kata_stack_onto() {
   local branch=$1 parent=$2 default=$3 base target
+  kata_epic_refuse_sprint "$branch"
+  kata_epic_refuse_sprint "$parent"
   if [ "$parent" = "$default" ]; then
     target=$(kata_stack_remote "$default")
     [ -n "$target" ] || kata_error "origin has no $default branch."
@@ -217,7 +219,7 @@ kata_stack_onto() {
     return 0
   fi
   if ! git rebase -q --onto "$target" "$base" >&2; then
-    kata_error "Restacking $branch onto $parent conflicts. Resolve the conflicts here, run git rebase --continue, then re-run this same command with the same arguments (kata stack restack $parent, or kata ship --base $parent '<intent>'); git rebase --abort puts $branch back on its old base."
+    kata_error "Restacking $branch onto $parent conflicts. Resolve the conflicts here, run git rebase --continue, then re-run this same command with the same arguments (kata stack restack $parent, or kata submit --base $parent '<intent>'); git rebase --abort puts $branch back on its old base."
   fi
   kata_stack_record_parent "$branch" "$parent" "$default"
   git config --local "branch.$branch.projectStackBase" "$target"
@@ -230,9 +232,11 @@ kata_stack_check_parent() {
     kata_error "Use a valid layer branch name."
   fi
   [ "$parent" != "$branch" ] || kata_error "$branch cannot sit on itself."
+  kata_epic_refuse_sprint "$parent"
   layer=$parent
   seen=" "
   while [ -n "$layer" ] && [ "$layer" != "$default" ]; do
+    kata_epic_refuse_sprint "$layer"
     [ "$layer" != "$branch" ] || kata_error "$parent already sits above $branch; restacking would make a loop."
     case "$seen" in *" $layer "*) break ;; esac
     seen+="$layer "
@@ -242,18 +246,19 @@ kata_stack_check_parent() {
 
 kata_stack_restack() {
   [ "$#" -le 1 ] || kata_error "$(kata_usage stack)"
-  local root primary branch parent default sprint_goal
+  local root primary branch parent default task_epic
   root=$(git rev-parse --show-toplevel)
   primary=$(kata_primary)
   [ "$root" != "$primary" ] || kata_error "Run kata stack restack from a layer's worktree, not the primary checkout."
   kata_worktree_lock
   kata_rebase_guard
   branch=$(git symbolic-ref --short --quiet HEAD) || kata_error "Run kata stack restack on a named branch."
-  sprint_goal=$(kata_sprint_of "$branch")
-  if [ -n "$sprint_goal" ]; then
-    kata_error "$branch is a sprint part of sprint/$sprint_goal and stays on sprint/$sprint_goal. Dependent parts start after the part they need lands."
+  kata_epic_refuse_sprint "$branch"
+  task_epic=$(kata_epic_of "$branch")
+  if [ -n "$task_epic" ]; then
+    kata_error "$branch is a task of epic/$task_epic and stays on epic/$task_epic. Dependent tasks start after the task they need lands."
   fi
-  kata_sprint_refuse_unlabelled_part "$branch"
+  kata_epic_refuse_unlabelled_task "$branch"
   [ -z "$(git status --porcelain)" ] || kata_error "Commit or clean changes in $branch before restacking it."
   default=$(kata_default_branch)
   [ "$branch" != "$default" ] || kata_error "The default branch is not a layer."
@@ -359,6 +364,7 @@ kata_stack() {
       [ "$#" -eq 1 ] && [[ "$1" =~ [^[:space:]] ]] || kata_error "$(kata_usage stack)"
       [ "$root" != "$primary" ] || kata_error "Run kata stack from a layer's worktree, not the primary checkout."
       branch=$(git symbolic-ref --short --quiet HEAD) || kata_error "Run kata stack on a named branch."
+      kata_epic_refuse_sprint "$branch"
       git config --local "branch.$branch.projectPending" "$1"
       printf 'Recorded pending work on %s: %s\n' "$branch" "$1"
       ;;
@@ -366,6 +372,7 @@ kata_stack() {
       [ "$#" -eq 0 ] || kata_error "$(kata_usage stack)"
       [ "$root" != "$primary" ] || kata_error "Run kata stack from a layer's worktree, not the primary checkout."
       branch=$(git symbolic-ref --short --quiet HEAD) || kata_error "Run kata stack on a named branch."
+      kata_epic_refuse_sprint "$branch"
       git config --local --unset-all "branch.$branch.projectPending" 2>/dev/null || true
       printf 'Cleared pending work on %s.\n' "$branch"
       ;;
