@@ -6,11 +6,11 @@ kata_guide() {
   fi
   [ "$#" -eq 1 ] || kata_error "$(kata_usage guide)"
   case "$1" in
-    route | sprint | stack | ship)
+    route | epic | stack | submit)
       cat "$guides/$1.md"
       ;;
     *)
-      kata_error "Unknown guide topic: $1 (available: route, sprint, stack, ship)"
+      kata_error "Unknown guide topic: $1 (available: route, epic, stack, submit)"
       ;;
   esac
 }

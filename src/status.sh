@@ -62,7 +62,7 @@ kata_status() {
     return "$failed"
   fi
   [ "$#" -le 1 ] && [[ "${1-}" =~ ^([1-9][0-9]*)?$ ]] || kata_error "$(kata_usage status)"
-  local repo branch number pr sha ref tip missing child_pr part_goal="" print_goal="" sprint_ref=false
+  local repo branch number pr sha ref tip missing child_pr task_epic="" print_epic="" epic_ref=false
   repo=$(kata_repo)
   if [ -n "${1-}" ]; then
     number=$1
@@ -70,30 +70,31 @@ kata_status() {
     branch=$(git symbolic-ref --short --quiet HEAD) || kata_error "$(kata_usage status)"
     number=$(gh api --hostname github.com "repos/$repo/pulls?state=open&head=${repo%%/*}:$branch" --jq '.[0].number // empty')
     if [ -z "$number" ]; then
-      print_goal=$(kata_sprint_of "$branch")
-      if [ -z "$print_goal" ] && [[ "$branch" == sprint/* ]]; then
-        print_goal=${branch#sprint/}
+      print_epic=$(kata_epic_of "$branch")
+      if [ -z "$print_epic" ] && [[ "$branch" == epic/* ]]; then
+        print_epic=${branch#epic/}
       fi
-      if [ -n "$print_goal" ]; then
-        kata_sprint_print_status "$print_goal"
+      if [ -n "$print_epic" ]; then
+        kata_epic_print_status "$print_epic"
       fi
-      if [[ "$branch" == sprint/* ]]; then
-        kata_error "No open PR for $branch yet; submit it with kata sprint ship ${branch#sprint/}."
+      if [[ "$branch" == epic/* ]]; then
+        kata_error "No open PR for $branch yet; submit it with kata epic submit ${branch#epic/}."
       fi
-      kata_error "No open PR for $branch yet; submit it with kata ship."
+      kata_error "No open PR for $branch yet; submit it with kata submit."
     fi
   fi
   pr=$(gh api --hostname github.com "repos/$repo/pulls/$number")
   sha=$(jq -er '.head.sha' <<<"$pr")
   ref=$(jq -er '.head.ref' <<<"$pr")
-  if [[ "$ref" == sprint/* ]]; then
-    sprint_ref=true
+  kata_epic_refuse_sprint "$ref"
+  if [[ "$ref" == epic/* ]]; then
+    epic_ref=true
   fi
-  part_goal=$(kata_sprint_of "$ref")
-  if [ -n "$part_goal" ]; then
-    kata_sprint_print_status "$part_goal"
-  elif [[ "$ref" == sprint/* ]]; then
-    kata_sprint_print_status "${ref#sprint/}"
+  task_epic=$(kata_epic_of "$ref")
+  if [ -n "$task_epic" ]; then
+    kata_epic_print_status "$task_epic"
+  elif [[ "$ref" == epic/* ]]; then
+    kata_epic_print_status "${ref#epic/}"
   fi
   printf 'PR:    https://github.com/%s/pull/%s (%s)\n' "$repo" "$number" \
     "$(jq -r 'if .merged then "merged" elif .state != "open" then .state elif .draft then "draft" else "open" end' <<<"$pr")"
@@ -106,37 +107,37 @@ kata_status() {
     else
       missing=$(git log --format='  %h %s' "$tip..$sha")
       if [ -n "$missing" ]; then
-        printf 'On the PR but not in the local %s; read them before merging. kata ship brings them in under any new commits:\n%s\n' "$ref" "$missing"
+        printf 'On the PR but not in the local %s; read them before merging. kata submit brings them in under any new commits:\n%s\n' "$ref" "$missing"
       fi
       missing=$(git log --format='  %h %s' "$sha..$tip")
       if [ -n "$missing" ]; then
-        printf 'In the local %s but not on the PR; ship them before merging:\n%s\n' "$ref" "$missing"
+        printf 'In the local %s but not on the PR; submit them before merging:\n%s\n' "$ref" "$missing"
       fi
     fi
   fi
-  if [ -n "$part_goal" ]; then
+  if [ -n "$task_epic" ]; then
     if ! jq -e --arg repo "$repo" 'select((.head.repo.full_name | ascii_downcase) == ($repo | ascii_downcase))' <<<"$pr" >/dev/null; then
-      printf 'Not ready to finish: a sprint part must come from this repository.\n'
-    elif jq -e --arg base "sprint/$part_goal" '.base.ref == $base' <<<"$pr" >/dev/null; then
+      printf 'Not ready to land: a task PR must come from this repository.\n'
+    elif jq -e --arg base "epic/$task_epic" '.base.ref == $base' <<<"$pr" >/dev/null; then
       if jq -e '.state == "open" and (.draft | not)' <<<"$pr" >/dev/null; then
         child_pr=$(gh api --hostname github.com "repos/$repo/pulls?state=open&base=$(jq -rn --arg v "$ref" '$v | @uri')&per_page=100" --jq '.[0].number // empty')
         if [ -n "$child_pr" ] || [ -n "$(kata_stack_children "$ref")" ]; then
-          printf 'Not ready to finish: PRs targeting %s are still open.\n' "$ref"
+          printf 'Not ready to land: PRs targeting %s are still open.\n' "$ref"
         else
-          printf 'When the PR gate has passed on this head (no person needed): kata finish %s %s\n' "$number" "$sha"
+          printf 'When the PR gate has passed on this head (no person needed): kata land %s %s\n' "$number" "$sha"
         fi
       else
-        printf 'Not ready to finish: the PR must be open and ready for review.\n'
+        printf 'Not ready to land: the PR must be open and ready for review.\n'
       fi
     else
-      printf 'Not ready to finish: the PR must be aimed at its recorded sprint branch sprint/%s.\n' "$part_goal"
+      printf 'Not ready to land: the PR must be aimed at its recorded integration branch epic/%s.\n' "$task_epic"
     fi
     return
   fi
   child_pr=$(gh api --hostname github.com "repos/$repo/pulls?state=open&base=$(jq -rn --arg v "$ref" '$v | @uri')&per_page=100" --jq '.[0].number // empty')
-  if [ "$sprint_ref" = true ]; then
+  if [ "$epic_ref" = true ]; then
     if [ -n "$child_pr" ] || [ -n "$(kata_stack_children "$ref")" ]; then
-      printf 'Not ready to finish: part PRs targeting %s are still open.\n' "$ref"
+      printf 'Not ready to land: task PRs targeting %s are still open.\n' "$ref"
       return
     fi
   elif [ -n "$(kata_stack_children "$ref")" ] || [ -n "$child_pr" ]; then
@@ -146,9 +147,9 @@ kata_status() {
   if jq -e '.base.ref == .base.repo.default_branch' <<<"$pr" >/dev/null; then
     if jq -e '.state == "open" and (.draft | not)' <<<"$pr" >/dev/null; then
       printf 'Review: https://github.com/%s/compare/%s...%s\n' "$repo" "$(kata_compare_ref "$(jq -r '.base.ref' <<<"$pr")")" "$(kata_compare_ref "$ref")"
-      printf 'When merging is authorized: kata finish %s %s\n' "$number" "$sha"
+      printf 'When merging is authorized: kata land %s %s\n' "$number" "$sha"
     else
-      printf 'Not ready to finish: the PR must be open, ready for review and aimed at the default branch.\n'
+      printf 'Not ready to land: the PR must be open, ready for review and aimed at the default branch.\n'
     fi
     return
   fi
@@ -167,7 +168,7 @@ kata_status() {
     seen+="$layer "
     below=$(gh api --hostname github.com "repos/$repo/pulls?state=open&head=${repo%%/*}:$layer" --jq '.[0] // empty')
     if [ -z "$below" ]; then
-      reason="layer $layer has no open PR; ship it first"
+      reason="layer $layer has no open PR; submit it first"
     elif ! jq -e '.draft | not' <<<"$below" >/dev/null; then
       reason="the PR for layer $layer must be ready for review"
     else
@@ -176,10 +177,10 @@ kata_status() {
     fi
   done
   if [ -n "$reason" ]; then
-    printf 'Not ready to finish the stack: %s.\n' "$reason"
+    printf 'Not ready to land the stack: %s.\n' "$reason"
   else
     printf 'Stack of %s PRs on %s, bottom to top.\n' $((${#layers[@]} / 2 + 1)) "$default"
     printf 'Review the whole stack: https://github.com/%s/compare/%s...%s\n' "$repo" "$(kata_compare_ref "$default")" "$(kata_compare_ref "$ref")"
-    printf 'When merging the whole stack is authorized: kata finish %s %s %s\n' "${layers[*]}" "$number" "$sha"
+    printf 'When merging the whole stack is authorized: kata land %s %s %s\n' "${layers[*]}" "$number" "$sha"
   fi
 }

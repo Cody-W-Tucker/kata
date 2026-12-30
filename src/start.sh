@@ -2,7 +2,7 @@ kata_start() {
   if [ -n "${PROJECT_OWNER-}" ] && [[ ! "$PROJECT_OWNER" =~ ^[a-zA-Z0-9_.@-]{1,64}$ ]]; then
     kata_error "PROJECT_OWNER must be a short agent or person label."
   fi
-  local from="" from_given=false sprint="" sprint_given=false positional=()
+  local from="" from_given=false epic="" epic_given=false positional=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --from)
@@ -12,12 +12,12 @@ kata_start() {
         from=$1
         from_given=true
         ;;
-      --sprint)
+      --epic)
         shift
         [ "$#" -gt 0 ] || kata_error "$(kata_usage start)"
-        [ "$sprint_given" = false ] || kata_error "$(kata_usage start)"
-        sprint=$1
-        sprint_given=true
+        [ "$epic_given" = false ] || kata_error "$(kata_usage start)"
+        epic=$1
+        epic_given=true
         ;;
       -*)
         kata_error "$(kata_usage start)"
@@ -31,21 +31,21 @@ kata_start() {
   [ "${#positional[@]}" -ge 1 ] && [ "${#positional[@]}" -le 2 ] || kata_error "$(kata_usage start)"
   local primary
   primary=$(kata_primary)
-  if [ "$sprint_given" = true ]; then
-    [ "$from_given" = false ] || kata_error "Use either --from or --sprint, not both."
-    local goal=$sprint part=${positional[0]} branch remote
-    kata_sprint_check_goal "$goal"
-    [[ "$part" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
-      kata_error "Use a lowercase-hyphenated part name, such as api-docs."
-    branch="part/$goal/$part"
+  if [ "$epic_given" = true ]; then
+    [ "$from_given" = false ] || kata_error "Use either --from or --epic, not both."
+    local task=${positional[0]} branch remote
+    kata_epic_check_name "$epic"
+    [[ "$task" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
+      kata_error "Use a lowercase-hyphenated task name, such as api-docs."
+    branch="task/$epic/$task"
     git check-ref-format "refs/heads/$branch" || kata_error "Use a valid branch name."
-    remote=$(git ls-remote origin "refs/heads/sprint/$goal" | awk -v ref="refs/heads/sprint/$goal" '$2 == ref { print $1 }') ||
-      kata_error "Could not read origin's sprint/$goal."
+    remote=$(git ls-remote origin "refs/heads/epic/$epic" | awk -v ref="refs/heads/epic/$epic" '$2 == ref { print $1 }') ||
+      kata_error "Could not read origin's epic/$epic."
     [ -n "$remote" ] ||
-      kata_error "Sprint branch sprint/$goal does not exist on origin. Start it with: kata sprint start $goal"
-    git fetch -q origin "refs/heads/sprint/$goal:refs/remotes/origin/sprint/$goal" ||
-      kata_error "Could not fetch origin's sprint/$goal."
-    kata_start_worktree_record "$primary" "$branch" "origin/sprint/$goal" "${positional[1]-}" projectSprint "$goal"
+      kata_error "Integration branch epic/$epic does not exist on origin. Start it with: kata epic start $epic"
+    git fetch -q origin "refs/heads/epic/$epic:refs/remotes/origin/epic/$epic" ||
+      kata_error "Could not fetch origin's epic/$epic."
+    kata_start_worktree_record "$primary" "$branch" "origin/epic/$epic" "${positional[1]-}" projectSprint "$epic"
     return
   fi
   local branch=${positional[0]} base

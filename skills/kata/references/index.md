@@ -1,6 +1,6 @@
 Usage: kata guide <topic>
 
-- `route`: choose between a pull request, a sprint and a stack.
-- `sprint`: deliver a multi-part or cross-repo goal as a sprint of parts.
+- `route`: choose between a pull request, an epic and a stack.
+- `epic`: deliver a goal made of many tasks.
 - `stack`: split work into stacked pull requests that merge together.
-- `ship`: submit, monitor, and finish a pull request, sprint part or stack.
+- `submit`: submit, monitor, and land a pull request, task or stack.

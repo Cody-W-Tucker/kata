@@ -9,13 +9,13 @@ kata_compare_ref() {
 
 kata_usage() {
   case "$1" in
-    guide) echo "Usage: kata guide [route|sprint|stack|ship]" ;;
-    start) echo "Usage: kata start <branch> [--from <layer-below>] [directory] | kata start --sprint <goal> <part> [directory]" ;;
+    guide) echo "Usage: kata guide [route|epic|stack|submit]" ;;
+    start) echo "Usage: kata start <branch> [--from <layer-below>] [directory] | kata start --epic <epic> <task> [directory]" ;;
     stack) echo "Usage: kata stack [status] | kata stack restack [<layer-below>] | kata stack pending <note> | kata stack clear" ;;
-    sprint) echo "Usage: kata sprint start <goal> | kata sprint ship <goal> | kata sprint status <goal>" ;;
-    ship) echo "Usage: kata ship [--force] [--base <layer-below>] [--] '<what the user asked for>' | kata ship [--force] [--base <layer-below>] --intent-file <path> | kata ship (reattach to the branch's run)" ;;
+    epic) echo "Usage: kata epic start <epic> | kata epic submit <epic> | kata epic status <epic>" ;;
+    submit) echo "Usage: kata submit [--force] [--base <layer-below>] [--] '<what the user asked for>' | kata submit [--force] [--base <layer-below>] --intent-file <path> | kata submit (reattach to the branch's run)" ;;
     status) echo "Usage: kata status [PR number] | kata status --all [dirs...]" ;;
-    finish) echo "Usage: kata finish <PR number> <full reviewed head SHA> [<PR number> <full reviewed head SHA>...] (stack layers bottom to top, or a part PR into its sprint branch)" ;;
+    land) echo "Usage: kata land <PR number> <full reviewed head SHA> [<PR number> <full reviewed head SHA>...] (stack layers bottom to top, or a task PR into its integration branch)" ;;
     remove) echo "Usage: kata remove <branch> <full merged head SHA>" ;;
   esac
 }
