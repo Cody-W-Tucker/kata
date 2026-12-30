@@ -1,5 +1,5 @@
 {
-  description = "A Nix-flake-based Shell development environment";
+  description = "Kata: how work moves from a goal to a merged change";
 
   inputs = {
     nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.1";
@@ -67,12 +67,16 @@
               };
             };
           };
+          kata = pkgs.callPackage ./package.nix {
+            inherit (inputs.playbook.packages.${system}) project;
+          };
         in
         {
           inherit formatter;
 
           packages = {
-            inherit lint;
+            inherit kata lint;
+            default = kata;
             turn-check = inputs.playbook.packages.${system}.playbook-turn-check;
             skills = inputs.playbook.packages.${system}.playbook-skills;
           };
@@ -84,6 +88,7 @@
               touch $out
             '';
             formatting = formatter.check self;
+            inherit kata;
           }
           // inputs.playbook.lib.workaroundChecks {
             inherit pkgs needs;
@@ -97,6 +102,7 @@
             '';
 
             packages = [
+              kata
               inputs.playbook.packages.${system}.playbook-tools
               pkgs.shellcheck
             ];
