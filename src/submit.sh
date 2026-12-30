@@ -117,8 +117,8 @@ kata_submit_refuse_ignored_intent() {
   head=$(git rev-parse HEAD)
   run=$(no-mistakes axi status 2>/dev/null) || return 0
   grep -qxF "  branch: $branch" <<<"$run" || return 0
-  grep -qx '  status: running' <<<"$run" || return 0
-  grep -qE "^ +(head_sha|submitted_head): \"?$head\"?$" <<<"$run" || return 0
+  grep -qEx '  status: (pending|running)' <<<"$run" || return 0
+  grep -qE "^ +(head_sha|submitted_head_sha): \"?$head\"?$" <<<"$run" || return 0
   kata_error "No Mistakes is already running on this commit and would ignore a new intent, so nothing was submitted. To follow that run, use kata submit with no arguments. If the request changed, make a commit first (git commit --allow-empty works), then submit again."
 }
 

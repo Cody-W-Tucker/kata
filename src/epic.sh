@@ -178,6 +178,7 @@ kata_epic_submit() {
     kata_error "Commit or clean changes in $branch before submitting the epic."
   kata_catch_up "$branch"
   kata_submit_format
+  kata_submit_refuse_ignored_intent "$branch"
   repo=$(kata_repo)
   base_uri=$(jq -rn --arg v "$branch" '$v | @uri')
   pulls=$(gh api --hostname github.com --paginate --slurp "repos/$repo/pulls?state=closed&base=$base_uri&per_page=100") ||
