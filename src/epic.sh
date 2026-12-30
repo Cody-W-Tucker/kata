@@ -147,7 +147,12 @@ kata_epic_status() {
 }
 
 kata_epic_submit() {
-  [ "$#" -eq 1 ] || kata_error "$(kata_usage epic)"
+  local review=false
+  if [ "${1-}" = --review ]; then
+    review=true
+    shift
+  fi
+  [ "$#" -eq 1 ] && [[ "$1" != -* ]] || kata_error "$(kata_usage epic)"
   local epic=$1 branch primary worktree remote repo base_uri pulls tasks_json intent_file status=0 landed number merge_sha left_out_json included=()
   kata_epic_check_name "$epic"
   branch="epic/$epic"
@@ -212,14 +217,15 @@ kata_epic_submit() {
     kata_error "No merged task pull requests target $branch yet."
   kata_epic_print_tasks "$epic" "$worktree" unmerged >&2
   intent_file=$(mktemp)
-  if ! jq -r --arg base "$branch" '
+  if ! jq -r --arg base "$branch" --arg review "$review" '
     def task_intent:
       (.body // "") | gsub("\r"; "")
       | (split("## Intent\n") | if length > 1 then .[1:] | join("## Intent\n") else .[0] // "" end)
       | (split("\n## What Changed\n")[0] // "") | sub("^\\s+"; "") | sub("\\s+$"; "");
     "Epic \($base) delivers these merged task pull requests:\n\n" +
     (map("## Task PR #\(.number): \(.title)\n\(.html_url)\n\n\(task_intent)\n") | join("\n")) +
-    "\nDecisions already answered on the task PRs, including roots and needs raised by review, are settled; do not re-raise them in this run.\n"
+    "\nDecisions already answered on the task PRs, including roots and needs raised by review, are settled; do not re-raise them in this run.\n" +
+    (if $review == "true" then "The person asked to review this epic, so it must not be landed until they have reviewed it and said to merge.\n" else "" end)
   ' <<<"$tasks_json" >"$intent_file"; then
     rm -f "$intent_file"
     kata_error "Could not build the epic intent."

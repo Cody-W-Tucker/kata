@@ -15,7 +15,7 @@ Stack workflow (one pull request per layer, merged together). Keep going from la
 - `passed`: {layer} passed. Do not merge it yet: it merges with the layers above it. Next: submit {next} from {worktree}.
 - `passed-below`: {layer} passed. Do not merge it yet: it merges with the layers above it, which are all submitted. Next: once {top} passes, run kata status in {worktree} for the command that merges the whole stack.
 - `changed`: {layer} passed, but the layers above it were built on an older version. Do not merge it yet. Next: restack and submit again, bottom up: {above}.
-- `top-passed`: {layer} passed and is the top layer. Once every layer below it has passed too, ask the person once to approve the whole stack, then run the kata land command above.
+- `top-passed`: {layer} passed and is the top layer. Once every layer below it has passed too, run the kata land command above, unless the person asked to review the stack.
 - `land-unsubmitted`: Nothing was merged: PR #{number} merges together with the layers above it: {above}. Next: submit {next} from {worktree}.
 - `land-lower`: Nothing was merged: PR #{number} merges together with the layers above it: {above}. Next: run kata status in {worktree} for the command that merges the whole stack.
 - `land-elsewhere`: Nothing was merged: PR #{number} merges together with the layers above it, starting with PR #{child}. Next: run kata status {child}, and follow it up to the top layer.
