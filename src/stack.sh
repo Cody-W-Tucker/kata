@@ -201,6 +201,8 @@ kata_stack_record_parent() {
 
 kata_stack_onto() {
   local branch=$1 parent=$2 default=$3 base target
+  kata_epic_refuse_sprint "$branch"
+  kata_epic_refuse_sprint "$parent"
   if [ "$parent" = "$default" ]; then
     target=$(kata_stack_remote "$default")
     [ -n "$target" ] || kata_error "origin has no $default branch."
@@ -230,9 +232,11 @@ kata_stack_check_parent() {
     kata_error "Use a valid layer branch name."
   fi
   [ "$parent" != "$branch" ] || kata_error "$branch cannot sit on itself."
+  kata_epic_refuse_sprint "$parent"
   layer=$parent
   seen=" "
   while [ -n "$layer" ] && [ "$layer" != "$default" ]; do
+    kata_epic_refuse_sprint "$layer"
     [ "$layer" != "$branch" ] || kata_error "$parent already sits above $branch; restacking would make a loop."
     case "$seen" in *" $layer "*) break ;; esac
     seen+="$layer "
@@ -360,6 +364,7 @@ kata_stack() {
       [ "$#" -eq 1 ] && [[ "$1" =~ [^[:space:]] ]] || kata_error "$(kata_usage stack)"
       [ "$root" != "$primary" ] || kata_error "Run kata stack from a layer's worktree, not the primary checkout."
       branch=$(git symbolic-ref --short --quiet HEAD) || kata_error "Run kata stack on a named branch."
+      kata_epic_refuse_sprint "$branch"
       git config --local "branch.$branch.projectPending" "$1"
       printf 'Recorded pending work on %s: %s\n' "$branch" "$1"
       ;;
@@ -367,6 +372,7 @@ kata_stack() {
       [ "$#" -eq 0 ] || kata_error "$(kata_usage stack)"
       [ "$root" != "$primary" ] || kata_error "Run kata stack from a layer's worktree, not the primary checkout."
       branch=$(git symbolic-ref --short --quiet HEAD) || kata_error "Run kata stack on a named branch."
+      kata_epic_refuse_sprint "$branch"
       git config --local --unset-all "branch.$branch.projectPending" 2>/dev/null || true
       printf 'Cleared pending work on %s.\n' "$branch"
       ;;

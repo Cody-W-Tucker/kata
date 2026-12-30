@@ -55,6 +55,7 @@ kata_submit() {
   kata_worktree_lock
   kata_rebase_guard
   branch=$(git symbolic-ref --short --quiet HEAD) || kata_error "Use a named feature branch."
+  kata_epic_refuse_sprint "$branch"
   kata_require_no_mistakes
   cd "$root"
   if [ "${#intent[@]}" -eq 0 ]; then
@@ -63,7 +64,6 @@ kata_submit() {
     kata_submit_pending_guard "$branch" "$force"
     changes=$(git status --porcelain)
     [ -z "$changes" ] || kata_error "Commit your work before submitting it."
-    kata_epic_refuse_sprint "$branch"
     if [[ "$branch" == epic/* ]]; then
       kata_error "Submit the epic with: kata epic submit ${branch#epic/}"
     fi

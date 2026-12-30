@@ -52,10 +52,12 @@ kata_start() {
   if [[ "$branch" == -* ]] || ! git check-ref-format "refs/heads/$branch"; then
     kata_error "Use a valid branch name."
   fi
+  kata_epic_refuse_sprint "$branch"
   if [ "$from_given" = true ]; then
     if [[ "$from" == -* ]] || ! git check-ref-format "refs/heads/$from"; then
       kata_error "Use a valid base branch name."
     fi
+    kata_epic_refuse_sprint "$from"
     [ "$from" != "$branch" ] || kata_error "Use a layer branch name distinct from $from."
     git show-ref --verify --quiet "refs/heads/$from" ||
       kata_error "Local branch $from does not exist."

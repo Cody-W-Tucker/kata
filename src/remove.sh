@@ -1,6 +1,7 @@
 kata_remove() {
   [ "$#" -eq 2 ] && [[ "$1" != -* && "$2" =~ ^[0-9a-f]{40}$ ]] || kata_error "$(kata_usage remove)"
   git check-ref-format "refs/heads/$1" || kata_error "$(kata_usage remove)"
+  kata_epic_refuse_sprint "$1"
   local branch=$1 sha=$2 primary tip worktree repo merged lacking changes
   primary=$(kata_primary)
   repo=$(kata_repo)

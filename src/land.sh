@@ -91,6 +91,7 @@ kata_land() {
       expected=$base
     fi
     actual_base=$(jq -r '.base.ref // empty' <<<"$pr")
+    kata_epic_refuse_sprint "$actual_base"
     head=$(jq -er --arg repo "$repo" 'select((.head.repo.full_name | ascii_downcase) == ($repo | ascii_downcase)) | .head.ref' <<<"$pr") ||
       head=""
     head_ref=$(jq -er '.head.ref' <<<"$pr") || head_ref=""

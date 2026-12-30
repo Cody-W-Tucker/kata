@@ -70,6 +70,7 @@ kata_status() {
     branch=$(git symbolic-ref --short --quiet HEAD) || kata_error "$(kata_usage status)"
     number=$(gh api --hostname github.com "repos/$repo/pulls?state=open&head=${repo%%/*}:$branch" --jq '.[0].number // empty')
     if [ -z "$number" ]; then
+      kata_epic_refuse_sprint "$branch"
       print_epic=$(kata_epic_of "$branch")
       if [ -z "$print_epic" ] && [[ "$branch" == epic/* ]]; then
         print_epic=${branch#epic/}
@@ -87,6 +88,7 @@ kata_status() {
   sha=$(jq -er '.head.sha' <<<"$pr")
   ref=$(jq -er '.head.ref' <<<"$pr")
   kata_epic_refuse_sprint "$ref"
+  kata_epic_refuse_sprint "$(jq -r '.base.ref // empty' <<<"$pr")"
   if [[ "$ref" == epic/* ]]; then
     epic_ref=true
   fi
