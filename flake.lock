@@ -3,17 +3,17 @@
     "bun2nix": {
       "inputs": {
         "flake-parts": [
-          "playbook",
+          "kiwari",
           "llm-agents",
           "flake-parts"
         ],
         "nixpkgs": [
-          "playbook",
+          "kiwari",
           "llm-agents",
           "nixpkgs"
         ],
         "systems": [
-          "playbook",
+          "kiwari",
           "llm-agents",
           "systems"
         ]
@@ -50,7 +50,7 @@
     "flake-parts": {
       "inputs": {
         "nixpkgs-lib": [
-          "playbook",
+          "kiwari",
           "llm-agents",
           "nixpkgs"
         ]
@@ -72,7 +72,10 @@
     "iets": {
       "inputs": {
         "crane": "crane",
-        "nixpkgs": "nixpkgs_2"
+        "nixpkgs": [
+          "kiwari",
+          "nixpkgs"
+        ]
       },
       "locked": {
         "lastModified": 1796682722,
@@ -91,11 +94,11 @@
     "kintsugi": {
       "inputs": {
         "nixpkgs": [
-          "playbook",
+          "kiwari",
           "nixpkgs"
         ],
         "playbook": [
-          "playbook"
+          "kiwari"
         ]
       },
       "locked": {
@@ -112,11 +115,36 @@
         "type": "github"
       }
     },
+    "kiwari": {
+      "inputs": {
+        "iets": "iets",
+        "kintsugi": "kintsugi",
+        "llm-agents": "llm-agents",
+        "nib": "nib",
+        "nixperf": "nixperf",
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798680541,
+        "narHash": "sha256-7DqZCt6Iu6Wiw7ExYo2Q7lYvngCdlowST1RtKacyhXg=",
+        "owner": "Cody-W-Tucker",
+        "repo": "kiwari",
+        "rev": "4efd814103bfbb4d26984c832c62dff04f968463",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Cody-W-Tucker",
+        "repo": "kiwari",
+        "type": "github"
+      }
+    },
     "llm-agents": {
       "inputs": {
         "bun2nix": "bun2nix",
         "flake-parts": "flake-parts",
-        "nixpkgs": "nixpkgs_3",
+        "nixpkgs": "nixpkgs",
         "systems": "systems"
       },
       "locked": {
@@ -136,10 +164,10 @@
     "nib": {
       "inputs": {
         "fenix": [
-          "playbook"
+          "kiwari"
         ],
         "nixpkgs": [
-          "playbook",
+          "kiwari",
           "nixpkgs"
         ]
       },
@@ -160,7 +188,7 @@
     "nixperf": {
       "inputs": {
         "nixpkgs": [
-          "playbook",
+          "kiwari",
           "nixpkgs"
         ]
       },
@@ -180,36 +208,6 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1796087880,
-        "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
-        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
-        "revCount": 1133805,
-        "type": "tarball",
-        "url": "https://api.flakehub.com/f/pinned/NixOS/nixpkgs/0.1.1133805%2Brev-c555305170f8bdcc9d420912c04cdf3d6d61d08c/01a23573-2b50-7ea0-a82e-dfd6fbc28342/source.tar.gz"
-      },
-      "original": {
-        "type": "tarball",
-        "url": "https://flakehub.com/f/NixOS/nixpkgs/0.1"
-      }
-    },
-    "nixpkgs_2": {
-      "locked": {
-        "lastModified": 1796087880,
-        "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
-        "owner": "NixOS",
-        "repo": "nixpkgs",
-        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
-        "type": "github"
-      },
-      "original": {
-        "owner": "NixOS",
-        "ref": "nixos-unstable",
-        "repo": "nixpkgs",
-        "type": "github"
-      }
-    },
-    "nixpkgs_3": {
-      "locked": {
         "lastModified": 1796122893,
         "narHash": "sha256-yWdn0ZJynCd2MH6Phnh4CBRNBgvkEQt07eGAvPh0yQ8=",
         "owner": "NixOS",
@@ -224,35 +222,24 @@
         "type": "github"
       }
     },
-    "playbook": {
-      "inputs": {
-        "iets": "iets",
-        "kintsugi": "kintsugi",
-        "llm-agents": "llm-agents",
-        "nib": "nib",
-        "nixperf": "nixperf",
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
+    "nixpkgs_2": {
       "locked": {
-        "lastModified": 1798652023,
-        "narHash": "sha256-iGQNAS2YZlnzVVqhQCCYECbTUU64Dt/fOlIyoOxJW3I=",
-        "owner": "Cody-W-Tucker",
-        "repo": "dev-templates",
-        "rev": "1e6d50e3b6f75f7acf1fc7fb54e262bea9df7400",
-        "type": "github"
+        "lastModified": 1796087880,
+        "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
+        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
+        "revCount": 1133805,
+        "type": "tarball",
+        "url": "https://api.flakehub.com/f/pinned/NixOS/nixpkgs/0.1.1133805%2Brev-c555305170f8bdcc9d420912c04cdf3d6d61d08c/01a23573-2b50-7ea0-a82e-dfd6fbc28342/source.tar.gz"
       },
       "original": {
-        "owner": "Cody-W-Tucker",
-        "repo": "dev-templates",
-        "type": "github"
+        "type": "tarball",
+        "url": "https://flakehub.com/f/NixOS/nixpkgs/0.1"
       }
     },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs",
-        "playbook": "playbook"
+        "kiwari": "kiwari",
+        "nixpkgs": "nixpkgs_2"
       }
     },
     "systems": {

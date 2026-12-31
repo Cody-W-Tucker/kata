@@ -231,7 +231,7 @@ kata_epic_submit() {
     kata_error "Could not build the epic intent."
   fi
   if (kata_repo) >/dev/null 2>&1; then
-    project protect --status >&2 ||
+    kiwari protect --status >&2 ||
       printf 'WARNING: GitHub protection is unverified. You can submit a repair PR, but kata land requires protection.\n' >&2
   fi
   printf 'Submitting epic %s from %s to No Mistakes with the merged task intents.\n' "$epic" "$branch" >&2

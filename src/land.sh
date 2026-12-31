@@ -45,9 +45,9 @@ kata_land_merge_stack() {
 
 kata_land_merge() {
   if [ "$task" = true ]; then
-    project protect --passed --gate "${shas[0]}"
+    kiwari protect --passed --gate "${shas[0]}"
   else
-    project protect --passed "${shas[@]}"
+    kiwari protect --passed "${shas[@]}"
   fi
   if [ -n "${heads[-1]}" ]; then
     top_child=$(gh api --hostname github.com "repos/$repo/pulls?state=open&base=$(jq -rn --arg v "${heads[-1]}" '$v | @uri')&per_page=100" --jq '.[0].number // empty') ||

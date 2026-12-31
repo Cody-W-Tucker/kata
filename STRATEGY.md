@@ -5,7 +5,7 @@
 A kata is a set sequence of moves, practiced until it is second nature.
 Kata holds how work moves from a goal to a merged change, as commands an agent runs instead of prose it has to relearn.
 
-Its partner is Kiwari, published today as the playbook in `dev-templates`.
+Its partner is [Kiwari](https://github.com/Cody-W-Tucker/kiwari).
 Kiwari answers "is it good?" and Kata answers "what happens next?".
 
 ## What belongs here

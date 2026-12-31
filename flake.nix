@@ -4,8 +4,8 @@
   inputs = {
     nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.1";
     # nixperf: ignore[PERF078]
-    playbook = {
-      url = "github:Cody-W-Tucker/dev-templates";
+    kiwari = {
+      url = "github:Cody-W-Tucker/kiwari";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
@@ -68,7 +68,7 @@
             };
           };
           kata = pkgs.callPackage ./package.nix {
-            inherit (inputs.playbook.packages.${system}) project;
+            inherit (inputs.kiwari.packages.${system}) kiwari;
           };
         in
         {
@@ -77,20 +77,20 @@
           packages = {
             inherit kata lint;
             default = kata;
-            turn-check = inputs.playbook.packages.${system}.playbook-turn-check;
-            skills = inputs.playbook.packages.${system}.playbook-skills;
+            turn-check = inputs.kiwari.packages.${system}.turn-check;
+            skills = inputs.kiwari.packages.${system}.kiwari;
           };
 
           checks = {
-            playbook = pkgs.runCommandLocal "playbook-lint" { } ''
+            kiwari = pkgs.runCommandLocal "kiwari-lint" { } ''
               cd ${self}
-              ${inputs.playbook.packages.${system}.playbook-lint}/bin/playbook-lint
+              ${inputs.kiwari.packages.${system}.lint}/bin/lint
               touch $out
             '';
             formatting = formatter.check self;
             inherit kata;
           }
-          // inputs.playbook.lib.workaroundChecks {
+          // inputs.kiwari.lib.workaroundChecks {
             inherit pkgs needs;
             today = self.lastModifiedDate;
             workarounds = loadWorkarounds { inherit pkgs; };
@@ -98,12 +98,12 @@
 
           devShells.default = pkgs.mkShellNoCC {
             shellHook = ''
-              ${inputs.playbook.packages.${system}.playbook-tools}/bin/playbook-open bash nix
+              ${inputs.kiwari.packages.${system}.tools}/bin/kiwari open bash nix
             '';
 
             packages = [
               kata
-              inputs.playbook.packages.${system}.playbook-tools
+              inputs.kiwari.packages.${system}.tools
               pkgs.shellcheck
             ];
           };
