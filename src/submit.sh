@@ -89,7 +89,7 @@ kata_submit() {
       fi
     fi
     if (kata_repo) >/dev/null 2>&1; then
-      project protect --status >&2 ||
+      kiwari protect --status >&2 ||
         printf 'WARNING: GitHub protection is unverified. You can submit a repair PR, but kata land requires protection.\n' >&2
     fi
     if [ "${intent[0]}" = --intent-file ]; then

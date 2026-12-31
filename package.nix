@@ -8,8 +8,8 @@
   gnugrep,
   gnused,
   jq,
+  kiwari,
   nix,
-  project,
   util-linux,
   worktrunk,
   writeShellApplication,
@@ -25,8 +25,8 @@ writeShellApplication {
     gnugrep
     gnused
     jq
+    kiwari
     nix
-    project
     util-linux
     worktrunk
   ];
