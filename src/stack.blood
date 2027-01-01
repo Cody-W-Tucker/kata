@@ -1,0 +1,1161 @@
+namespace kata
+
+priv fn emit(text: str) needs { std.sys.Stdio } fails { kata.common.Failure } {
+    std.sys.Stdio.write_out(std.bytes.of_str(text)) catch {
+        std.sys.IoError { .. } => fail kata.common.Failure {
+            message: "Could not write to standard output.",
+        },
+    }
+}
+
+priv fn emit_err(text: str) needs { std.sys.Stdio } fails { kata.common.Failure } {
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str(text)) catch {
+        std.sys.IoError { .. } => fail kata.common.Failure {
+            message: "Could not write to standard error.",
+        },
+    }
+}
+
+priv fn stack_guides_root() -> str needs { std.sys.Env } {
+    std.sys.Env.var("KATA_GUIDES") ?? "skills/kata"
+}
+
+priv fn stack_is_success(out: kata.runner.Completed) -> bool {
+    kata.runner.is_success(out.exit) && !out.timed_out
+}
+
+priv fn stack_git_config_get(key: str, dir: str) -> Option<str> needs { std.sys.Process } {
+    let out = match kata.runner.capture([
+        "git",
+        "-C",
+        dir.clone(),
+        "config",
+        "--local",
+        "--get",
+        key.clone(),
+    ]) {
+        .Ok(out) => out,
+        .Err(_) => return .None,
+    }
+    if !stack_is_success(out) {
+        return .None
+    }
+    let value = kata.common.chomp(out.stdout)
+    let result = if value.is_empty() {
+        .None
+    } else {
+        .Some(value)
+    }
+    result
+}
+
+pub fn stack_parent_of(branch: str, dir: str = ".") -> Option<str> needs { std.sys.Process } {
+    stack_git_config_get("branch.$branch.projectStackParent", dir)
+}
+
+pub fn stack_pending_of(branch: str, dir: str = ".") -> Option<str> needs { std.sys.Process } {
+    stack_git_config_get("branch.$branch.projectPending", dir)
+}
+
+pub fn stack_children(parent: str, dir: str = ".") -> Vec<str> needs { std.sys.Process } {
+    let result: Vec<str> = []
+    let out = match kata.runner.capture([
+        "git",
+        "-C",
+        dir.clone(),
+        "config",
+        "--local",
+        "--get-regexp",
+        "^branch\\..*\\.projectstackparent$",
+    ]) {
+        .Ok(out) => out,
+        .Err(_) => return result,
+    }
+    if !stack_is_success(out) {
+        return result
+    }
+    for line in out.stdout.lines() {
+        if line.is_empty() {
+            continue
+        }
+        let sep = line.find(" ") ?? line.len()
+        let key = if sep < line.len() {
+            line[0..sep]
+        } else {
+            line
+        }
+        let value = if sep < line.len() {
+            line[sep + 1..line.len()]
+        } else {
+            line
+        }
+        if value != parent {
+            continue
+        }
+        let without_prefix = if key.starts_with("branch.") {
+            key["branch.".len()..key.len()]
+        } else {
+            key
+        }
+        let child = if without_prefix.ends_with(".projectstackparent") {
+            without_prefix[0..without_prefix.len() - ".projectstackparent".len()]
+        } else {
+            without_prefix
+        }
+        if child.is_empty() {
+            continue
+        }
+        let ref_name = "refs/heads/$child"
+        let exists = match kata.runner.capture([
+            "git",
+            "-C",
+            dir.clone(),
+            "show-ref",
+            "--verify",
+            "--quiet",
+            ref_name,
+        ]) {
+            .Ok(out) => stack_is_success(out),
+            .Err(_) => false,
+        }
+        if exists {
+            result.push(child.clone())
+        }
+    }
+    result
+}
+
+pub fn stack_below(branch: str) -> Vec<str> needs { std.sys.Process } fails { kata.common.Failure } {
+    let chain: Vec<str> = []
+    let seen = " $branch "
+    let parent = stack_parent_of(branch)
+    while parent is .Some(p) {
+        if seen.contains(" $p ") {
+            kata.common.error("The layers below $branch loop back to $p; give one of them a new place with kata stack restack <layer-below>.")?
+        }
+        seen.push(p)
+        seen.push(" ")
+        chain.push(p.clone())
+        parent = stack_parent_of(p)
+    }
+    chain.reverse()
+    chain
+}
+
+pub fn stack_above(branch: str, dir: str = ".") -> Vec<str> needs { std.sys.Process } {
+    let seen = " $branch "
+    let queue: Vec<str> = []
+    queue.push(branch.clone())
+    let result: Vec<str> = []
+    let i: u64 = 0
+    while i < queue.len() {
+        let current = queue[i].clone()
+        i += 1
+        for child in stack_children(current, dir) {
+            if child.is_empty() {
+                continue
+            }
+            if seen.contains(" $child ") {
+                continue
+            }
+            seen.push(child)
+            seen.push(" ")
+            queue.push(child.clone())
+            result.push(child.clone())
+        }
+    }
+    result
+}
+
+pub fn stack_join(items: Vec<str>) -> str {
+    let text = ""
+    for item in items {
+        if item.is_empty() {
+            continue
+        }
+        if !text.is_empty() {
+            text.push(", ")
+        }
+        text.push(item)
+    }
+    text
+}
+
+pub fn stack_say(
+    key: str,
+    pairs: Vec<(str, str)>,
+) -> str needs { std.sys.Env, std.sys.Fs } fails { kata.common.Failure } {
+    let root = stack_guides_root()
+    let path = "$root/references/stack.md"
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, path: failed } => fail kata.common.Failure {
+            message: "Could not read $failed: ${std.sys.IoKind.message(kind)}",
+        },
+        std.Malformed { .. } => fail kata.common.Failure {
+            message: "Could not read $path: invalid UTF-8",
+        },
+    }
+    let prefix = "- `$key`: "
+    let matches: Vec<str> = []
+    for line in text.lines() {
+        if line.starts_with(prefix) {
+            matches.push(line[prefix.len()..line.len()].clone())
+        }
+    }
+    let line = std.text.join(matches, "\n")
+    if line.is_empty() {
+        kata.common.error("The stack guide has no $key message.")?
+    }
+    for pair in pairs {
+        let name = pair.0
+        let value = pair.1
+        line = line.replace("{$name}", value)
+    }
+    "$line Read kata guide stack for the rest."
+}
+
+pub fn stack_started(
+    branch: str,
+) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { kata.common.Failure } {
+    let default = match kata.runner.capture([
+        "git",
+        "symbolic-ref",
+        "--short",
+        "--quiet",
+        "refs/remotes/origin/HEAD",
+    ]) {
+        .Ok(out) => if stack_is_success(out) { kata.common.chomp(out.stdout) } else { "" },
+        .Err(_) => "",
+    }
+    let below = stack_below(branch)?
+    let parent = stack_parent_of(branch) ?? ""
+    let parts: Vec<str> = []
+    let default_name = if default.starts_with("origin/") {
+        default["origin/".len()..default.len()].clone()
+    } else {
+        default.clone()
+    }
+    if !default_name.is_empty() {
+        parts.push(default_name)
+    }
+    for layer in below {
+        if !layer.is_empty() {
+            parts.push(layer.clone())
+        }
+    }
+    if !branch.is_empty() {
+        parts.push(branch.clone())
+    }
+    let stack_text = std.text.join(parts, " <- ")
+    let pairs: Vec<(str, str)> = []
+    pairs.push(("layer", branch.clone()))
+    pairs.push(("below", parent))
+    pairs.push(("stack", stack_text))
+    let line = stack_say("start", pairs)?
+    emit("$line\n")?
+}
+
+pub fn stack_unsubmitted(
+    local_sha: str,
+    remote_sha: str,
+) -> bool needs { std.sys.Process } {
+    let ancestor = match kata.runner.capture([
+        "git",
+        "merge-base",
+        "--is-ancestor",
+        local_sha.clone(),
+        remote_sha.clone(),
+    ]) {
+        .Ok(out) => stack_is_success(out),
+        .Err(_) => false,
+    }
+    if ancestor {
+        return false
+    }
+    match kata.common.commits_without_patch(".", remote_sha, local_sha) {
+        .None => true,
+        .Some(lacking) => !lacking.is_empty(),
+    }
+}
+
+pub fn stack_submitted(
+    layer: str,
+    remote: str,
+) -> bool needs { std.sys.Process } {
+    if remote.is_empty() {
+        return false
+    }
+    let local_sha = match kata.runner.capture([
+        "git",
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "refs/heads/$layer^{commit}",
+    ]) {
+        .Ok(out) => if stack_is_success(out) { kata.common.chomp(out.stdout) } else { "" },
+        .Err(_) => "",
+    }
+    if local_sha.is_empty() {
+        return true
+    }
+    !stack_unsubmitted(local_sha, remote)
+}
+
+pub fn stack_place(layer: str) -> str needs { std.sys.Process } fails { kata.common.Failure } {
+    let worktree = kata.common.worktree_of(".", layer)?
+    if worktree.is_empty() {
+        "a worktree of $layer"
+    } else {
+        worktree
+    }
+}
+
+priv fn stack_is_ancestor(first: str, second: str) -> bool needs { std.sys.Process } {
+    match kata.runner.capture([
+        "git",
+        "merge-base",
+        "--is-ancestor",
+        first.clone(),
+        second.clone(),
+    ]) {
+        .Ok(out) => stack_is_success(out),
+        .Err(_) => false,
+    }
+}
+
+priv fn stack_commit_exists(sha: str) -> bool needs { std.sys.Process } {
+    match kata.runner.capture(["git", "cat-file", "-e", "$sha^{commit}"]) {
+        .Ok(out) => stack_is_success(out),
+        .Err(_) => false,
+    }
+}
+
+pub fn stack_remote(
+    layer: str,
+) -> str needs { std.sys.Process, std.sys.Stdio } fails { kata.common.Failure } {
+    let sha = match kata.runner.capture(["git", "ls-remote", "origin", "refs/heads/$layer"]) {
+        .Ok(out) => {
+            if !out.stderr.is_empty() {
+                emit_err(out.stderr)?
+            }
+            if !stack_is_success(out) {
+                kata.common.error("Could not read origin's $layer.")?
+            }
+            let fields: Vec<str> = []
+            for line in out.stdout.lines() {
+                let at = line.find("\t") ?? line.len()
+                let field = line[0..at]
+                fields.push(field.clone())
+            }
+            std.text.join(fields, "\n")
+        },
+        .Err(e) => {
+            emit_err(kata.runner.describe(e))?
+            kata.common.error("Could not read origin's $layer.")?
+            ""
+        },
+    }
+    if !sha.is_empty() {
+        if !stack_commit_exists(sha.clone()) {
+            match kata.runner.capture(["git", "fetch", "-q", "origin", "refs/heads/$layer"]) {
+                .Ok(out) => {
+                    if !out.stderr.is_empty() {
+                        emit_err(out.stderr)?
+                    }
+                    if !stack_is_success(out) {
+                        kata.common.error("Could not fetch origin's $layer.")?
+                    }
+                },
+                .Err(e) => {
+                    emit_err(kata.runner.describe(e))?
+                    kata.common.error("Could not fetch origin's $layer.")?
+                },
+            }
+        }
+    }
+    sha
+}
+
+pub fn stack_tip(
+    layer: str,
+) -> str needs { std.sys.Process, std.sys.Stdio } fails { kata.common.Failure } {
+    let local_sha = match kata.runner.capture([
+        "git",
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "refs/heads/$layer^{commit}",
+    ]) {
+        .Ok(out) => if stack_is_success(out) { kata.common.chomp(out.stdout) } else { "" },
+        .Err(_) => "",
+    }
+    let remote_sha = stack_remote(layer)?
+    if !remote_sha.is_empty() && (local_sha.is_empty() || !stack_unsubmitted(local_sha.clone(), remote_sha.clone())) {
+        return remote_sha
+    }
+    if !local_sha.is_empty() {
+        return local_sha
+    }
+    kata.common.error("Layer $layer exists neither locally nor on origin.")?
+    ""
+}
+
+pub fn stack_passed(
+    branch: str,
+) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { kata.common.Failure } {
+    let above = stack_above(branch)
+    if above.is_empty() {
+        if stack_parent_of(branch) is .None {
+            return true
+        }
+        let code = status([]) catch {
+            kata.common.Failure { message } => {
+                emit_err("kata: $message\n")?
+                return false
+            },
+        }
+        if code != 0 {
+            return false
+        }
+        let pairs: Vec<(str, str)> = []
+        pairs.push(("layer", branch.clone()))
+        let line = stack_say("top-passed", pairs)?
+        emit("$line\n")?
+        return true
+    }
+    let tip = stack_remote(branch) catch {
+        kata.common.Failure { message } => {
+            emit_err("kata: $message\n")?
+            return false
+        },
+    }
+    let stale: Vec<str> = []
+    let unsubmitted: Vec<str> = []
+    let top = ""
+    for layer in above {
+        top = layer.clone()
+        let remote = stack_remote(layer) catch {
+            kata.common.Failure { message } => {
+                emit_err("kata: $message\n")?
+                return false
+            },
+        }
+        if !remote.is_empty() && !stack_is_ancestor(tip, remote) {
+            stale.push(layer.clone())
+        } else if !stack_submitted(layer, remote) {
+            unsubmitted.push(layer.clone())
+        }
+    }
+    if !stale.is_empty() {
+        let above_text = stack_join(stale)
+        let pairs: Vec<(str, str)> = []
+        pairs.push(("layer", branch.clone()))
+        pairs.push(("above", above_text))
+        let line = stack_say("changed", pairs)?
+        emit("$line\n")?
+    } else if !unsubmitted.is_empty() {
+        let next = unsubmitted[0].clone()
+        let worktree = stack_place(next)?
+        let pairs: Vec<(str, str)> = []
+        pairs.push(("layer", branch.clone()))
+        pairs.push(("next", next))
+        pairs.push(("worktree", worktree))
+        let line = stack_say("passed", pairs)?
+        emit("$line\n")?
+    } else {
+        let worktree = stack_place(top)?
+        let pairs: Vec<(str, str)> = []
+        pairs.push(("layer", branch.clone()))
+        pairs.push(("top", top))
+        pairs.push(("worktree", worktree))
+        let line = stack_say("passed-below", pairs)?
+        emit("$line\n")?
+    }
+    true
+}
+
+pub fn stack_refuse_land(
+    number: str,
+    branch: str,
+    child_pr: str,
+) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { kata.common.Failure } {
+    let above = stack_above(branch)
+    if above.is_empty() {
+        let pairs: Vec<(str, str)> = []
+        pairs.push(("number", number.clone()))
+        pairs.push(("child", child_pr.clone()))
+        let message = stack_say("land-elsewhere", pairs)?
+        kata.common.error(message)?
+    }
+    let list: Vec<str> = []
+    let next = ""
+    let top = ""
+    for layer in above {
+        top = layer.clone()
+        let remote = stack_remote(layer)?
+        if stack_submitted(layer, remote) {
+            list.push(layer.clone())
+        } else {
+            list.push("$layer (not submitted)")
+            if next.is_empty() {
+                next = layer.clone()
+            }
+        }
+    }
+    let above_text = stack_join(list)
+    if !next.is_empty() {
+        let worktree = stack_place(next)?
+        let pairs: Vec<(str, str)> = []
+        pairs.push(("number", number.clone()))
+        pairs.push(("above", above_text.clone()))
+        pairs.push(("next", next))
+        pairs.push(("worktree", worktree))
+        let message = stack_say("land-unsubmitted", pairs)?
+        kata.common.error(message)?
+    }
+    let worktree = stack_place(top)?
+    let pairs: Vec<(str, str)> = []
+    pairs.push(("number", number.clone()))
+    pairs.push(("above", above_text))
+    pairs.push(("top", top))
+    pairs.push(("worktree", worktree))
+    let message = stack_say("land-lower", pairs)?
+    kata.common.error(message)?
+}
+
+pub fn stack_print_status(
+    branch: str,
+    dir: str = ".",
+) needs { std.sys.Process, std.sys.Stdio } fails { kata.common.Failure } {
+    let parent = stack_parent_of(branch, dir)
+    let pending = stack_pending_of(branch, dir)
+    let children = stack_above(branch, dir)
+    if parent is .Some(p) {
+        emit("Below: $p\n")?
+    }
+    if !children.is_empty() {
+        let joined = stack_join(children)
+        emit("Above: $joined\n")?
+    }
+    if pending is .Some(p) {
+        if !p.is_empty() {
+            emit("Pending: $p\n")?
+        }
+    }
+}
+
+pub fn stack_record_parent(
+    branch: str,
+    parent: str,
+    default: str,
+) needs { std.sys.Process, std.sys.Stdio } fails { kata.common.Failure } {
+    if parent == default {
+        let _ = kata.runner.capture([
+            "git",
+            "config",
+            "--local",
+            "--unset-all",
+            "branch.$branch.projectStackParent",
+        ])
+        return
+    }
+    match kata.runner.capture([
+        "git",
+        "config",
+        "--local",
+        "branch.$branch.projectStackParent",
+        parent.clone(),
+    ]) {
+        .Ok(out) => {
+            if !out.stderr.is_empty() {
+                emit_err(out.stderr)?
+            }
+            if !stack_is_success(out) {
+                kata.common.error("Could not record the parent of $branch.")?
+            }
+        },
+        .Err(e) => {
+            emit_err(kata.runner.describe(e))?
+            kata.common.error("Could not record the parent of $branch.")?
+        },
+    }
+}
+
+priv fn stack_set_base(branch: str, target: str) needs { std.sys.Process, std.sys.Stdio } fails { kata.common.Failure } {
+    match kata.runner.capture([
+        "git",
+        "config",
+        "--local",
+        "branch.$branch.projectStackBase",
+        target.clone(),
+    ]) {
+        .Ok(out) => {
+            if !out.stderr.is_empty() {
+                emit_err(out.stderr)?
+            }
+            if !stack_is_success(out) {
+                kata.common.error("Could not record the base of $branch.")?
+            }
+        },
+        .Err(e) => {
+            emit_err(kata.runner.describe(e))?
+            kata.common.error("Could not record the base of $branch.")?
+        },
+    }
+}
+
+pub fn stack_onto(
+    branch: str,
+    parent: str,
+    default: str,
+) needs { std.sys.Process, std.sys.Stdio } fails { kata.common.Failure } {
+    epic_refuse_sprint(branch)?
+    epic_refuse_sprint(parent)?
+    let target = if parent == default {
+        let remote = stack_remote(default)?
+        if remote.is_empty() {
+            kata.common.error("origin has no $default branch.")?
+        }
+        remote
+    } else {
+        stack_tip(parent)?
+    }
+    let configured_base = match kata.runner.capture([
+        "git",
+        "config",
+        "--local",
+        "--get",
+        "branch.$branch.projectStackBase",
+    ]) {
+        .Ok(out) => if stack_is_success(out) { kata.common.chomp(out.stdout) } else { "" },
+        .Err(_) => "",
+    }
+    let base = if configured_base.is_empty() ||
+        !stack_commit_exists(configured_base.clone()) ||
+        !stack_is_ancestor(configured_base.clone(), "HEAD") {
+        match kata.runner.capture(["git", "merge-base", "HEAD", target.clone()]) {
+            .Ok(out) => {
+                if !out.stderr.is_empty() {
+                    emit_err(out.stderr)?
+                }
+                if stack_is_success(out) {
+                    kata.common.chomp(out.stdout)
+                } else {
+                    kata.common.error("$branch shares no history with $parent.")?
+                    ""
+                }
+            },
+            .Err(e) => {
+                emit_err(kata.runner.describe(e))?
+                kata.common.error("$branch shares no history with $parent.")?
+                ""
+            },
+        }
+    } else {
+        configured_base
+    }
+    if stack_is_ancestor(target.clone(), "HEAD") && stack_is_ancestor(base.clone(), target.clone()) {
+        stack_record_parent(branch, parent, default)?
+        stack_set_base(branch, target)?
+        return
+    }
+    let rebased = match kata.runner.capture([
+        "git",
+        "rebase",
+        "-q",
+        "--onto",
+        target.clone(),
+        base.clone(),
+    ]) {
+        .Ok(out) => {
+            if !out.stdout.is_empty() {
+                emit_err(out.stdout)?
+            }
+            if !out.stderr.is_empty() {
+                emit_err(out.stderr)?
+            }
+            stack_is_success(out)
+        },
+        .Err(e) => {
+            emit_err(kata.runner.describe(e))?
+            false
+        },
+    }
+    if !rebased {
+        kata.common.error("Restacking $branch onto $parent conflicts. Resolve the conflicts here, run git rebase --continue, then re-run this same command with the same arguments (kata stack restack $parent, or kata submit --base $parent '<intent>'); git rebase --abort puts $branch back on its old base.")?
+    }
+    stack_record_parent(branch, parent, default)?
+    stack_set_base(branch, target)?
+    emit_err("Restacked $branch onto $parent.\n")?
+}
+
+pub fn stack_check_parent(
+    branch: str,
+    parent: str,
+    default: str,
+) needs { std.sys.Process } fails { kata.common.Failure } {
+    let valid_ref = match kata.runner.capture(["git", "check-ref-format", "refs/heads/$parent"]) {
+        .Ok(out) => stack_is_success(out),
+        .Err(_) => false,
+    }
+    if parent.starts_with("-") || !valid_ref {
+        kata.common.error("Use a valid layer branch name.")?
+    }
+    if parent == branch {
+        kata.common.error("$branch cannot sit on itself.")?
+    }
+    epic_refuse_sprint(parent)?
+    let layer = parent.clone()
+    let seen = " "
+    while !layer.is_empty() && layer != default {
+        epic_refuse_sprint(layer)?
+        if layer == branch {
+            kata.common.error("$parent already sits above $branch; restacking would make a loop.")?
+        }
+        if seen.contains(" $layer ") {
+            break
+        }
+        seen.push(layer)
+        seen.push(" ")
+        layer = stack_parent_of(layer) ?? ""
+    }
+}
+
+pub fn stack_restack(
+    args: [str],
+) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { kata.common.Failure } {
+    if args.len() > 1 {
+        kata.common.error(kata.common.usage("stack"))?
+    }
+    let root = match kata.runner.capture(["git", "rev-parse", "--show-toplevel"]) {
+        .Ok(out) => {
+            if !stack_is_success(out) {
+                if !out.stderr.is_empty() {
+                    emit_err(out.stderr)?
+                }
+                std.sys.Process.exit(kata.runner.exit_code(out.exit))
+            }
+            kata.common.chomp(out.stdout)
+        },
+        .Err(e) => {
+            emit_err(kata.runner.describe(e))?
+            std.sys.Process.exit(127)
+            ""
+        },
+    }
+    let primary = kata.common.primary()?
+    if root == primary {
+        kata.common.error("Run kata stack restack from a layer's worktree, not the primary checkout.")?
+    }
+    let lock = kata.common.worktree_lock(".")?
+    defer kata.common.worktree_unlock(move lock)
+    kata.common.rebase_guard()?
+    let branch = match kata.runner.capture(["git", "symbolic-ref", "--short", "--quiet", "HEAD"]) {
+        .Ok(out) => if stack_is_success(out) { kata.common.chomp(out.stdout) } else { "" },
+        .Err(_) => "",
+    }
+    if branch.is_empty() {
+        kata.common.error("Run kata stack restack on a named branch.")?
+    }
+    epic_refuse_sprint(branch.clone())?
+    if epic_of(branch.clone()) is .Some(task_epic) {
+        if !task_epic.is_empty() {
+            kata.common.error("$branch is a task of epic/$task_epic and stays on epic/$task_epic. Dependent tasks start after the task they need lands.")?
+        }
+    }
+    epic_refuse_unlabelled_task(branch.clone())?
+    let dirty = match kata.runner.capture(["git", "status", "--porcelain"]) {
+        .Ok(out) => if stack_is_success(out) { kata.common.chomp(out.stdout) } else { "" },
+        .Err(_) => "",
+    }
+    if !dirty.is_empty() {
+        kata.common.error("Commit or clean changes in $branch before restacking it.")?
+    }
+    let default = kata.common.default_branch()?
+    if branch == default {
+        kata.common.error("The default branch is not a layer.")?
+    }
+    let parent = if args.len() == 1 {
+        let chosen = args[0].clone()
+        stack_check_parent(branch, chosen, default)?
+        chosen
+    } else {
+        match stack_parent_of(branch) {
+            .Some(p) => p,
+            .None => default.clone(),
+        }
+    }
+    stack_onto(branch, parent, default)?
+}
+
+priv fn stack_uri_encode(value: str) -> Option<str> needs { std.sys.Process } {
+    match kata.runner.capture([
+        "jq",
+        "-rn",
+        "--arg",
+        "v",
+        value.clone(),
+        r#"$v | @uri"#,
+    ]) {
+        .Ok(out) => if stack_is_success(out) {
+            .Some(kata.common.chomp(out.stdout))
+        } else {
+            .None
+        },
+        .Err(_) => .None,
+    }
+}
+
+priv fn stack_gh_children(
+    repo: str,
+    base_uri: str,
+) -> Option<Vec<str>> needs { std.sys.Process } {
+    let out = match kata.runner.capture([
+        "gh",
+        "api",
+        "--hostname",
+        "github.com",
+        "repos/$repo/pulls?state=open&base=$base_uri&per_page=100",
+        "--jq",
+        ".[].head.ref",
+    ]) {
+        .Ok(out) => out,
+        .Err(_) => return .None,
+    }
+    if !stack_is_success(out) {
+        return .None
+    }
+    let refs: Vec<str> = []
+    for line in out.stdout.lines() {
+        refs.push(line.clone())
+    }
+    .Some(refs)
+}
+
+priv fn stack_gh_pr(
+    repo: str,
+    head: str,
+) -> Option<str> needs { std.sys.Process } {
+    let out = match kata.runner.capture([
+        "gh",
+        "api",
+        "--hostname",
+        "github.com",
+        "repos/$repo/pulls?state=open&head=$head",
+        "--jq",
+        ".[0] // empty",
+    ]) {
+        .Ok(out) => out,
+        .Err(_) => return .None,
+    }
+    if !stack_is_success(out) {
+        return .None
+    }
+    .Some(kata.common.chomp(out.stdout))
+}
+
+priv fn stack_jq_field(
+    json: str,
+    filter: str,
+) -> Option<str> needs { std.sys.Process } {
+    let out = match kata.runner.capture(
+        ["jq", "-r", filter.clone()],
+        .{ stdin: .Some(json.clone()) },
+    ) {
+        .Ok(out) => out,
+        .Err(_) => return .None,
+    }
+    if !stack_is_success(out) {
+        return .None
+    }
+    .Some(kata.common.chomp(out.stdout))
+}
+
+priv fn stack_pr_line(
+    json: str,
+    layer: str,
+) -> Option<str> needs { std.sys.Process } {
+    match kata.runner.capture(
+        [
+            "jq",
+            "-r",
+            "--arg",
+            "layer",
+            layer.clone(),
+            r#""  \($layer): #\(.number) \(if .draft then "draft" else "ready" end), on \(.base.ref), head \(.head.sha)""#,
+        ],
+        .{ stdin: .Some(json.clone()) },
+    ) {
+        .Ok(out) => if stack_is_success(out) {
+            .Some(kata.common.chomp(out.stdout))
+        } else {
+            .None
+        },
+        .Err(_) => .None,
+    }
+}
+
+pub fn stack_print_prs(
+    branch: str,
+    below: Vec<str>,
+) needs { std.sys.Process, std.sys.Stdio } fails { kata.common.Failure } {
+    let repo = kata.common.repo() catch {
+        kata.common.Failure { .. } => return,
+    }
+    emit("Pull requests, bottom to top:\n")?
+    let slash = repo.find("/") ?? repo.len()
+    let owner = repo[0..slash].clone()
+    let queue: Vec<str> = []
+    let seen = " "
+    for layer in below {
+        if layer.is_empty() {
+            continue
+        }
+        if seen.contains(" $layer ") {
+            continue
+        }
+        seen.push(layer)
+        seen.push(" ")
+        queue.push(layer.clone())
+    }
+    if !branch.is_empty() && !seen.contains(" $branch ") {
+        seen.push(branch)
+        seen.push(" ")
+        queue.push(branch.clone())
+    }
+    for layer in stack_above(branch) {
+        if layer.is_empty() {
+            continue
+        }
+        if seen.contains(" $layer ") {
+            continue
+        }
+        seen.push(layer)
+        seen.push(" ")
+        queue.push(layer.clone())
+    }
+    let failed = " "
+    let i: u64 = 0
+    while i < queue.len() {
+        let current = queue[i].clone()
+        i += 1
+        let encoded = stack_uri_encode(current) ?? ""
+        match stack_gh_children(repo, encoded) {
+            .None => {
+                failed.push(current)
+                failed.push(" ")
+            },
+            .Some(children) => {
+                for child in children {
+                    if child.is_empty() {
+                        continue
+                    }
+                    if seen.contains(" $child ") {
+                        continue
+                    }
+                    seen.push(child)
+                    seen.push(" ")
+                    queue.push(child.clone())
+                }
+            },
+        }
+    }
+    let current = queue[0].clone()
+    let down_layers: Vec<str> = []
+    loop {
+        let pr = match stack_gh_pr(repo, "$owner:$current") {
+            .Some(pr) => pr,
+            .None => {
+                failed.push(current)
+                failed.push(" ")
+                break
+            },
+        }
+        if pr.is_empty() {
+            break
+        }
+        let base = stack_jq_field(pr, ".base.ref // empty") ?? ""
+        let default_branch = stack_jq_field(pr, ".base.repo.default_branch // empty") ?? ""
+        if base.is_empty() || base == default_branch {
+            break
+        }
+        if seen.contains(" $base ") {
+            break
+        }
+        seen.push(base)
+        seen.push(" ")
+        down_layers.push(base.clone())
+        current = base
+    }
+    let layers: Vec<str> = []
+    let j = down_layers.len()
+    while j > 0 {
+        j -= 1
+        layers.push(down_layers[j].clone())
+    }
+    for layer in queue {
+        layers.push(layer.clone())
+    }
+    for layer in layers {
+        if layer.is_empty() {
+            continue
+        }
+        let head_failed = false
+        match stack_gh_pr(repo, "$owner:$layer") {
+            .None => {
+                emit("  $layer: PR unknown (GitHub query failed)\n")?
+                head_failed = true
+            },
+            .Some(pr) => {
+                if pr.is_empty() {
+                    emit("  $layer: no open PR\n")?
+                } else {
+                    match stack_pr_line(pr, layer) {
+                        .Some(line) => emit("$line\n")?,
+                        .None => {
+                            emit("  $layer: PR unknown (GitHub query failed)\n")?
+                            head_failed = true
+                        },
+                    }
+                }
+            },
+        }
+        if !head_failed && failed.contains(" $layer ") {
+            emit("  $layer: PR unknown (GitHub query failed); listing may be incomplete\n")?
+        }
+    }
+}
+
+priv fn stack_has_nonspace(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let space = b == 32 || (b >= 9 && b <= 13)
+        if !space {
+            return true
+        }
+    }
+    false
+}
+
+priv fn stack_set_pending(branch: str, note: str) needs { std.sys.Process, std.sys.Stdio } fails { kata.common.Failure } {
+    match kata.runner.capture([
+        "git",
+        "config",
+        "--local",
+        "branch.$branch.projectPending",
+        note.clone(),
+    ]) {
+        .Ok(out) => {
+            if !out.stderr.is_empty() {
+                emit_err(out.stderr)?
+            }
+            if !stack_is_success(out) {
+                kata.common.error("Could not record pending work on $branch.")?
+            }
+        },
+        .Err(e) => {
+            emit_err(kata.runner.describe(e))?
+            kata.common.error("Could not record pending work on $branch.")?
+        },
+    }
+}
+
+pub fn stack(
+    args: [str],
+) -> u8 needs {
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Stdio,
+} fails { kata.common.Failure } {
+    let sub = if args.is_empty() { "status" } else { args[0] }
+    let rest = if args.is_empty() { args } else { args[1..args.len()] }
+    let root = match kata.runner.capture(["git", "rev-parse", "--show-toplevel"]) {
+        .Ok(out) => {
+            if !stack_is_success(out) {
+                if !out.stderr.is_empty() {
+                    emit_err(out.stderr)?
+                }
+                std.sys.Process.exit(kata.runner.exit_code(out.exit))
+            }
+            kata.common.chomp(out.stdout)
+        },
+        .Err(e) => {
+            emit_err(kata.runner.describe(e))?
+            std.sys.Process.exit(127)
+            ""
+        },
+    }
+    let primary = kata.common.primary()?
+    match sub {
+        "status" => {
+            if !rest.is_empty() {
+                kata.common.error(kata.common.usage("stack"))?
+            }
+            let branch = match kata.runner.capture(["git", "symbolic-ref", "--short", "--quiet", "HEAD"]) {
+                .Ok(out) => if stack_is_success(out) { kata.common.chomp(out.stdout) } else { "" },
+                .Err(_) => "",
+            }
+            if branch.is_empty() {
+                kata.common.error("Run kata stack on a named branch.")?
+            }
+            emit("Branch: $branch\n")?
+            let below = stack_below(branch)?
+            if !below.is_empty() {
+                let stack_text = std.text.join(below, " -> ")
+                emit("Stack: $stack_text -> $branch\n")?
+            }
+            stack_print_status(branch)?
+            stack_print_prs(branch, below)?
+        },
+        "restack" => {
+            stack_restack(rest)?
+        },
+        "pending" => {
+            if rest.len() != 1 || !stack_has_nonspace(rest[0]) {
+                kata.common.error(kata.common.usage("stack"))?
+            }
+            if root == primary {
+                kata.common.error("Run kata stack from a layer's worktree, not the primary checkout.")?
+            }
+            let branch = match kata.runner.capture(["git", "symbolic-ref", "--short", "--quiet", "HEAD"]) {
+                .Ok(out) => if stack_is_success(out) { kata.common.chomp(out.stdout) } else { "" },
+                .Err(_) => "",
+            }
+            if branch.is_empty() {
+                kata.common.error("Run kata stack on a named branch.")?
+            }
+            epic_refuse_sprint(branch.clone())?
+            stack_set_pending(branch.clone(), rest[0].clone())?
+            emit("Recorded pending work on $branch: ${rest[0]}\n")?
+        },
+        "clear" => {
+            if !rest.is_empty() {
+                kata.common.error(kata.common.usage("stack"))?
+            }
+            if root == primary {
+                kata.common.error("Run kata stack from a layer's worktree, not the primary checkout.")?
+            }
+            let branch = match kata.runner.capture(["git", "symbolic-ref", "--short", "--quiet", "HEAD"]) {
+                .Ok(out) => if stack_is_success(out) { kata.common.chomp(out.stdout) } else { "" },
+                .Err(_) => "",
+            }
+            if branch.is_empty() {
+                kata.common.error("Run kata stack on a named branch.")?
+            }
+            epic_refuse_sprint(branch.clone())?
+            let _ = kata.runner.capture([
+                "git",
+                "config",
+                "--local",
+                "--unset-all",
+                "branch.$branch.projectPending",
+            ])
+            emit("Cleared pending work on $branch.\n")?
+        },
+        _ => {
+            kata.common.error(kata.common.usage("stack"))?
+        },
+    }
+    0
+}

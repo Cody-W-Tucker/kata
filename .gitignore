@@ -1,3 +1,14 @@
 .direnv/
 result
 result-*
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/kata
+.agents/skills/blood
+.claude/skills/blood

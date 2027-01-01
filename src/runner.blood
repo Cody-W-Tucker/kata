@@ -1,0 +1,390 @@
+namespace kata.runner
+
+/// How to run a child process.
+pub struct Options {
+    /// Working directory; the current directory when absent.
+    pub cwd: Option<str> = .None,
+    /// Text fed to the child's standard input in capture mode.
+    pub stdin: Option<str> = .None,
+    /// Wall-clock limit in milliseconds; 0 or absent means no timeout.
+    pub timeout_ms: Option<u64> = .None,
+}
+
+/// What a captured child produced and how it ended.
+pub struct Completed {
+    pub exit: std.sys.Exit,
+    pub stdout: str,
+    pub stderr: str,
+    pub timed_out: bool,
+}
+
+/// What a captured child produced as raw bytes and how it ended.
+pub struct CompletedBytes {
+    pub exit: std.sys.Exit,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub timed_out: bool,
+}
+
+/// How to run a child process with raw byte standard input.
+pub struct BytesOptions {
+    /// Working directory; the current directory when absent.
+    pub cwd: Option<str> = .None,
+    /// Bytes fed to the child's standard input.
+    pub stdin: Option<Vec<u8>> = .None,
+    /// Wall-clock limit in milliseconds; 0 or absent means no timeout.
+    pub timeout_ms: Option<u64> = .None,
+}
+
+/// A child process could not be run or handled.
+pub enum Error {
+    EmptyArgv,
+    Spawn { argv: Vec<str>, cause: std.sys.IoError },
+    Stdin { argv: Vec<str>, cause: std.sys.IoError },
+    Nonzero { argv: Vec<str>, result: Completed },
+    NonzeroBytes { argv: Vec<str>, result: CompletedBytes },
+}
+
+priv fn clone_argv(argv: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for arg in argv {
+        out.push(arg.clone())
+    }
+    out
+}
+
+priv fn build_command(argv: [str], options: Options) -> std.sys.Command {
+    let cmd = std.sys.command(argv[0].clone())
+    for i in 1..argv.len() {
+        std.sys.arg(mut cmd, argv[i].clone())
+    }
+    if options.cwd is .Some(dir) {
+        std.sys.in_dir(mut cmd, dir)
+    }
+    if options.timeout_ms is .Some(ms) {
+        std.sys.timeout(mut cmd, ms * 1_000_000)
+    }
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    cmd
+}
+
+priv fn run_piped(
+    argv: [str],
+    cmd: std.sys.Command,
+    input: std.bytes.Bytes,
+) -> Result<CompletedBytes, Error> needs { std.sys.Process } {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+            e => return .Err(.Spawn { argv: clone_argv(argv), cause: e }),
+        }
+        let chunk: u64 = 65536
+        let sent: u64 = 0
+        let stdin_done = input.len() == 0
+        if stdin_done {
+            child.close_stdin()
+        }
+        let stdout_buf = std.bytes.Bytes.new()
+        let stderr_buf = std.bytes.Bytes.new()
+        let stdout_eof = false
+        let stderr_eof = false
+        let no_data: u64 = 999_999_999
+        while !stdout_eof || !stderr_eof {
+            let progress = false
+            if !stdin_done {
+                let end = if sent + chunk > input.len() { input.len() } else { sent + chunk }
+                let written = child.write_some(input.view_range(sent, end)) catch {
+                    e => {
+                        if e.kind is .BrokenPipe {
+                            chunk + 1
+                        } else if e.kind is .WouldBlock || std.sys.IoKind.is_interrupted(e.kind) {
+                            0
+                        } else {
+                            child.abort()
+                            return .Err(.Stdin { argv: clone_argv(argv), cause: e })
+                        }
+                    },
+                }
+                if written == chunk + 1 {
+                    stdin_done = true
+                    child.close_stdin()
+                    progress = true
+                } else {
+                    if written > 0 {
+                        progress = true
+                    }
+                    sent += written
+                    if sent >= input.len() {
+                        stdin_done = true
+                        child.close_stdin()
+                    }
+                }
+            }
+            if !stdout_eof {
+                let wait_ns = if progress { 0 } else { 1_000_000 }
+                let got = child.read_stdout_within(mut stdout_buf, wait_ns) catch {
+                    e => {
+                        if e.kind is .TimedOut || e.kind is .WouldBlock || std.sys.IoKind.is_interrupted(e.kind) {
+                            no_data
+                        } else {
+                            child.abort()
+                            return .Err(.Spawn { argv: clone_argv(argv), cause: e })
+                        }
+                    },
+                }
+                if got == 0 {
+                    stdout_eof = true
+                } else if got != no_data {
+                    progress = true
+                    if stdout_buf.len() > std.sys.MAX_CAPTURE_BYTES {
+                        child.abort()
+                        return .Err(.Spawn {
+                            argv: clone_argv(argv),
+                            cause: std.sys.io(.Other { code: 0 }, argv[0].clone()),
+                        })
+                    }
+                }
+            }
+            if !stderr_eof {
+                let wait_ns = if progress { 0 } else { 1_000_000 }
+                let got = child.read_stderr_within(mut stderr_buf, wait_ns) catch {
+                    e => {
+                        if e.kind is .TimedOut || e.kind is .WouldBlock || std.sys.IoKind.is_interrupted(e.kind) {
+                            no_data
+                        } else {
+                            child.abort()
+                            return .Err(.Spawn { argv: clone_argv(argv), cause: e })
+                        }
+                    },
+                }
+                if got == 0 {
+                    stderr_eof = true
+                } else if got != no_data {
+                    progress = true
+                    if stderr_buf.len() > std.sys.MAX_CAPTURE_BYTES {
+                        child.abort()
+                        return .Err(.Spawn {
+                            argv: clone_argv(argv),
+                            cause: std.sys.io(.Other { code: 0 }, argv[0].clone()),
+                        })
+                    }
+                }
+            }
+        }
+        if !stdin_done {
+            child.close_stdin()
+        }
+        let out = child.close() catch {
+            e => return .Err(.Spawn { argv: clone_argv(argv), cause: e }),
+        }
+        stdout_buf.push_bytes(std.bytes.Bytes.from_vec(std.bytes.of_str(out.stdout)).view_of())
+        stderr_buf.push_bytes(std.bytes.Bytes.from_vec(std.bytes.of_str(out.stderr)).view_of())
+        .Ok(CompletedBytes {
+            exit: out.status,
+            stdout: stdout_buf.into_vec(),
+            stderr: stderr_buf.into_vec(),
+            timed_out: out.timed_out,
+        })
+}
+
+/// Run `argv` without a shell and capture its standard output and error.
+/// Output is decoded as UTF-8 with replacement characters for invalid bytes;
+/// use `capture_bytes` when a caller needs the raw bytes or strict decoding.
+/// A nonzero exit is returned in `Completed.exit`, not as an error.
+pub fn capture(
+    argv: [str],
+    options: Options = .{},
+) -> Result<Completed, Error> needs { std.sys.Process } {
+    if argv.is_empty() {
+        return .Err(.EmptyArgv)
+    }
+    let cmd = build_command(argv, options)
+    if options.stdin is .Some(text) {
+        let input = std.bytes.Bytes.from_vec(std.bytes.of_str(text))
+        let done = match run_piped(argv, cmd, input) {
+            .Ok(done) => done,
+            .Err(e) => return .Err(e),
+        }
+        return .Ok(Completed {
+            exit: done.exit,
+            stdout: std.sys.decode_utf8_lossy(done.stdout),
+            stderr: std.sys.decode_utf8_lossy(done.stderr),
+            timed_out: done.timed_out,
+        })
+    }
+    let out = std.sys.Process.run_status(cmd) catch {
+        e => return .Err(.Spawn { argv: clone_argv(argv), cause: e }),
+    }
+    .Ok(Completed {
+        exit: out.status,
+        stdout: out.stdout,
+        stderr: out.stderr,
+        timed_out: out.timed_out,
+    })
+}
+
+/// Run `argv` without a shell and require a zero exit code.
+pub fn check(
+    argv: [str],
+    options: Options = .{},
+) -> Result<Completed, Error> needs { std.sys.Process } {
+    let completed = match capture(argv, options) {
+        .Ok(completed) => completed,
+        .Err(e) => return .Err(e),
+    }
+    if is_success(completed.exit) && !completed.timed_out {
+        .Ok(completed)
+    } else {
+        .Err(.Nonzero { argv: clone_argv(argv), result: completed })
+    }
+}
+
+/// Run `argv` without a shell and capture its raw output bytes.
+/// Output beyond `std.sys.MAX_CAPTURE_BYTES` on either stream is an error.
+/// A nonzero exit is returned in `CompletedBytes.exit`, not as an error.
+pub fn capture_bytes(
+    argv: [str],
+    options: BytesOptions = .{},
+) -> Result<CompletedBytes, Error> needs { std.sys.Process } {
+    if argv.is_empty() {
+        return .Err(.EmptyArgv)
+    }
+    let cmd = build_command(argv, Options {
+        cwd: options.cwd.clone(),
+        stdin: .None,
+        timeout_ms: options.timeout_ms,
+    })
+    if options.stdin is .Some(bytes) {
+        return run_piped(argv, cmd, std.bytes.Bytes.from_vec(bytes.clone()))
+    }
+    let out = std.sys.run_bytes(cmd, 0) catch {
+        e => return .Err(.Spawn { argv: clone_argv(argv), cause: e }),
+    }
+    if out.truncated {
+        return .Err(.Spawn {
+            argv: clone_argv(argv),
+            cause: std.sys.io(.Other { code: 0 }, argv[0].clone()),
+        })
+    }
+    .Ok(CompletedBytes {
+        exit: out.status,
+        stdout: out.stdout,
+        stderr: out.stderr,
+        timed_out: out.timed_out,
+    })
+}
+
+/// Run `argv` without a shell and require a zero exit code, capturing raw bytes.
+pub fn check_bytes(
+    argv: [str],
+    options: BytesOptions = .{},
+) -> Result<CompletedBytes, Error> needs { std.sys.Process } {
+    let completed = match capture_bytes(argv, options) {
+        .Ok(completed) => completed,
+        .Err(e) => return .Err(e),
+    }
+    if is_success(completed.exit) && !completed.timed_out {
+        .Ok(completed)
+    } else {
+        .Err(.NonzeroBytes { argv: clone_argv(argv), result: completed })
+    }
+}
+
+/// Run `argv` without a shell with standard input, output and error inherited.
+pub fn inherit(
+    argv: [str],
+    cwd: Option<str> = .None,
+) -> Result<std.sys.Exit, Error> needs { std.sys.Process } {
+    if argv.is_empty() {
+        return .Err(.EmptyArgv)
+    }
+    let raw_argv: Vec<std.bytes.Bytes> = []
+    for arg in argv {
+        raw_argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(arg)))
+    }
+    let raw = std.sys.RawCommand.new(raw_argv)
+    if cwd is .Some(dir) {
+        std.sys.RawCommand.in_dir(mut raw, dir)
+    }
+    let spawn = std.sys.SpawnOptions {
+        stdin: .Inherit,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: false,
+    }
+    let exit = std.sys.run_raw_inherit(raw, spawn) catch {
+        e => return .Err(.Spawn { argv: clone_argv(argv), cause: e }),
+    }
+    .Ok(exit)
+}
+
+/// Whether an exit status is success.
+pub fn is_success(exit: std.sys.Exit) -> bool {
+    match exit {
+        .Code { code } => code == 0,
+        .Signal { .. } => false,
+        .Unknown => false,
+    }
+}
+
+/// The shell-style exit code for a status.
+pub fn exit_code(exit: std.sys.Exit) -> u8 {
+    match exit {
+        .Code { code } => code,
+        .Signal { number } => 128 + number,
+        .Unknown => 1,
+    }
+}
+
+/// A human-readable description of the command's name.
+priv fn command_name(argv: Vec<str>) -> str {
+    if argv.is_empty() {
+        "command"
+    } else {
+        argv[0].clone()
+    }
+}
+
+/// A human-readable description of a status.
+priv fn status_label(exit: std.sys.Exit) -> str {
+    match exit {
+        .Code { code } => "exit $code",
+        .Signal { number } => "signal $number",
+        .Unknown => "unknown status",
+    }
+}
+
+/// A human-readable message for a runner error.
+pub fn describe(error: Error) -> str {
+    match error {
+        .EmptyArgv => "empty command",
+        .Spawn { argv, cause } => {
+            let name = command_name(argv)
+            "could not run $name: $cause"
+        },
+        .Stdin { argv, cause } => {
+            let name = command_name(argv)
+            "could not write to $name: $cause"
+        },
+        .Nonzero { argv, result } => {
+            let name = command_name(argv)
+            let label = status_label(result.exit)
+            let detail = result.stderr.trim()
+            if detail.is_empty() {
+                "$name failed ($label)"
+            } else {
+                "$name failed ($label): $detail"
+            }
+        },
+        .NonzeroBytes { argv, result } => {
+            let name = command_name(argv)
+            let label = status_label(result.exit)
+            let detail = std.sys.decode_utf8_lossy(result.stderr).trim()
+            if detail.is_empty() {
+                "$name failed ($label)"
+            } else {
+                "$name failed ($label): $detail"
+            }
+        },
+    }
+}

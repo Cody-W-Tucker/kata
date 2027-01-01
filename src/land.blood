@@ -1,0 +1,876 @@
+namespace kata
+
+@derive(std.Json)
+priv struct LandRepo {
+    full_name: Option<str> = .None,
+    default_branch: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct LandHead {
+    sha: Option<str> = .None,
+    ref: Option<str> = .None,
+    repo: Option<LandRepo> = .None,
+}
+
+@derive(std.Json)
+priv struct LandBase {
+    ref: Option<str> = .None,
+    repo: Option<LandRepo> = .None,
+}
+
+@derive(std.Json)
+priv struct LandPull {
+    number: Option<u64> = .None,
+    state: Option<str> = .None,
+    draft: Option<bool> = .None,
+    merged: Option<bool> = .None,
+    head: Option<LandHead> = .None,
+    base: Option<LandBase> = .None,
+}
+
+@derive(std.Json)
+priv struct LandAsyncDetails {
+    uuid: Option<str> = .None,
+    message: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct LandAsyncAnswer {
+    status: Option<str> = .None,
+    details: Option<LandAsyncDetails> = .None,
+}
+
+@derive(Copy, std.Json)
+priv struct LandMergeResult {
+    merged: Option<bool> = .None,
+}
+
+priv fn land_out(
+    text: str,
+) needs { std.sys.Stdio } fails { kata.common.Failure } {
+    std.sys.Stdio.write_out(std.bytes.of_str(text)) catch {
+        std.sys.IoError { .. } => fail kata.common.Failure {
+            message: "Could not write to standard output.",
+        },
+    }
+}
+
+priv fn land_err_raw(text: str) needs { std.sys.Stdio } {
+    if !text.is_empty() {
+        let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(text))
+    }
+}
+
+priv fn land_warn(message: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+}
+
+priv fn land_capture_show(
+    argv: [str],
+) -> Option<str> needs { std.sys.Process, std.sys.Stdio } {
+    match kata.runner.capture(argv) {
+        .Ok(out) => {
+            land_err_raw(out.stderr)
+            if kata.runner.is_success(out.exit) && !out.timed_out {
+                .Some(kata.common.chomp(out.stdout))
+            } else {
+                .None
+            }
+        },
+        .Err(e) => {
+            land_warn(kata.runner.describe(e))
+            .None
+        },
+    }
+}
+
+priv fn land_run_to_stderr(
+    argv: [str],
+) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    match kata.runner.capture(argv) {
+        .Ok(out) => {
+            land_err_raw(out.stdout)
+            land_err_raw(out.stderr)
+            kata.runner.is_success(out.exit) && !out.timed_out
+        },
+        .Err(e) => {
+            land_warn(kata.runner.describe(e))
+            false
+        },
+    }
+}
+
+priv fn land_run_checked(
+    argv: [str],
+) needs { std.sys.Process, std.sys.Stdio } {
+    match kata.runner.inherit(argv) {
+        .Ok(exit) => {
+            if !kata.runner.is_success(exit) {
+                std.sys.Process.exit(kata.runner.exit_code(exit))
+            }
+        },
+        .Err(e) => {
+            land_warn(kata.runner.describe(e))
+            std.sys.Process.exit(127)
+        },
+    }
+}
+
+priv fn land_uri(value: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, value)
+    out
+}
+
+priv fn land_join(parts: [str], sep: str) -> str {
+    let owned: Vec<str> = []
+    for part in parts {
+        owned.push(part.clone())
+    }
+    std.text.join(owned, sep)
+}
+
+priv fn land_quote(value: str) -> str {
+    let has_control = false
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b < 32 || b == 127 {
+            has_control = true
+        }
+    }
+    let out = ""
+    if has_control {
+        out.push("$'")
+        let i: u64 = 0
+        while i < value.len() {
+            let b = value.byte(i)
+            if b >= 128 {
+                let decoded = std.text.decode_char(value, i)
+                std.text.push_char(mut out, decoded.c)
+                i += decoded.len
+            } else if b == '\n' {
+                out.push("\\n")
+                i += 1
+            } else if b == '\r' {
+                out.push("\\r")
+                i += 1
+            } else if b == '\t' {
+                out.push("\\t")
+                i += 1
+            } else if b == '\\' || b == '\'' {
+                out.push("\\")
+                out.push_byte(b)
+                i += 1
+            } else if b < 32 || b == 127 {
+                out.push("\\x")
+                std.text.push_hex_u64(mut out, b.to_u64(), 2)
+                i += 1
+            } else {
+                out.push_byte(b)
+                i += 1
+            }
+        }
+        out.push("'")
+        return out
+    }
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value.byte(i)
+        if b >= 128 {
+            let decoded = std.text.decode_char(value, i)
+            std.text.push_char(mut out, decoded.c)
+            i += decoded.len
+        } else {
+            let safe = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) ||
+                (b >= 97 && b <= 122) || b == 95 || b == 46 || b == 47 ||
+                b == 58 || b == 64 || b == 37 || b == 43 || b == 45 || b == 126
+            if safe {
+                std.text.push_byte(mut out, b)
+            } else {
+                std.text.push(mut out, "\\")
+                std.text.push_byte(mut out, b)
+            }
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn land_valid_pr_number(value: str) -> bool {
+    if value.is_empty() {
+        return false
+    }
+    let first = value.byte(0)
+    if first < 49 || first > 57 {
+        return false
+    }
+    for i in 1..value.len() {
+        let b = value.byte(i)
+        if b < 48 || b > 57 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn land_valid_sha(value: str) -> bool {
+    if value.len() != 40 {
+        return false
+    }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let valid = (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
+        if !valid {
+            return false
+        }
+    }
+    true
+}
+
+priv fn land_refuse_unlabelled_task(
+    branch: str,
+    task_epic: str,
+) fails { kata.common.Failure } {
+    if !task_epic.is_empty() {
+        return
+    }
+    let parts = branch.split("/")
+    if parts.len() != 3 || parts[0] != "task" || parts[1].is_empty() || parts[2].is_empty() {
+        return
+    }
+    let epic = parts[1].clone()
+    kata.common.error(
+        "Branch $branch has no recorded epic. Record it with: git config --local branch.$branch.projectSprint $epic, then run the command again.",
+    )?
+}
+
+priv fn land_is_file(path: str) -> bool needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    stat.kind is .File
+}
+
+priv fn land_parse_pull(text: str) -> Option<LandPull> {
+    match (try std.json.decode<LandPull>(text)) {
+        .Ok(pull) => .Some(pull),
+        .Err(_) => .None,
+    }
+}
+
+priv fn land_read_pull(
+    repo: str,
+    number: str,
+) -> Option<LandPull> needs { std.sys.Process, std.sys.Stdio } {
+    let raw = match kata.common.gh_pull(repo, number) {
+        .Some(raw) => raw,
+        .None => return .None,
+    }
+    land_parse_pull(raw)
+}
+
+priv fn land_pull_number(pull: LandPull) -> str {
+    match pull.number {
+        .Some(number) => "$number",
+        .None => "null",
+    }
+}
+
+priv fn land_pull_head_sha(pull: LandPull) -> str {
+    if pull.head is .Some(head) {
+        if head.sha is .Some(sha) {
+            return sha.clone()
+        }
+    }
+    "null"
+}
+
+priv fn land_pull_head_ref(pull: LandPull) -> str {
+    if pull.head is .Some(head) {
+        if head.ref is .Some(ref) {
+            return ref.clone()
+        }
+    }
+    ""
+}
+
+priv fn land_pull_head_in_repo(pull: LandPull, repo: str) -> bool {
+    if pull.head is .Some(head) {
+        if head.repo is .Some(head_repo) {
+            if head_repo.full_name is .Some(full_name) {
+                return std.text.eq_ignore_ascii_case(full_name, repo)
+            }
+        }
+    }
+    false
+}
+
+priv fn land_pull_base_ref(pull: LandPull) -> str {
+    if pull.base is .Some(base) {
+        if base.ref is .Some(ref) {
+            return ref.clone()
+        }
+    }
+    ""
+}
+
+priv fn land_pull_base_default_branch(pull: LandPull) -> Option<str> {
+    if pull.base is .Some(base) {
+        if base.repo is .Some(base_repo) {
+            if base_repo.default_branch is .Some(branch) {
+                return .Some(branch.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn land_pull_draft(pull: LandPull) -> bool {
+    match pull.draft {
+        .Some(true) => true,
+        _ => false,
+    }
+}
+
+priv fn land_pull_merged(pull: LandPull) -> bool {
+    match pull.merged {
+        .Some(true) => true,
+        _ => false,
+    }
+}
+
+priv fn land_pull_open(pull: LandPull) -> bool {
+    match pull.state {
+        .Some(state) => state == "open",
+        .None => false,
+    }
+}
+
+priv fn land_parse_async(text: str) -> Option<LandAsyncAnswer> {
+    match (try std.json.decode<LandAsyncAnswer>(text)) {
+        .Ok(answer) => .Some(answer),
+        .Err(_) => .None,
+    }
+}
+
+priv fn land_merge_succeeded(text: str) -> bool {
+    match (try std.json.decode<LandMergeResult>(text)) {
+        .Ok(result) => land_pull_merge_flag(result),
+        .Err(_) => false,
+    }
+}
+
+priv fn land_pull_merge_flag(result: LandMergeResult) -> bool {
+    match result.merged {
+        .Some(true) => true,
+        _ => false,
+    }
+}
+
+priv fn kata_land_check_landed(
+    pull: LandPull,
+    sha: str,
+    base: str,
+) fails { kata.common.Failure } {
+    let head_sha = land_pull_head_sha(pull)
+    if head_sha == sha {
+        return
+    }
+    let number = land_pull_number(pull)
+    let message = "PR #$number merged, but GitHub now shows its head as $head_sha, not the reviewed $sha. A commit pushed while the merge ran is not in $base, but someone may also have merged a different head, so compare $base with $head_sha before removing the branch."
+    fail kata.common.Failure { message: message }
+}
+
+priv fn kata_land_confirm(
+    repo: str,
+    base: str,
+    numbers: [str],
+    shas: [str],
+) needs { std.sys.Process, std.sys.Stdio } fails { kata.common.Failure } {
+    let missing: Vec<str> = []
+    for i in 0..numbers.len() {
+        let number = numbers[i]
+        let pull = match land_read_pull(repo, number) {
+            .Some(pull) => pull,
+            .None => fail kata.common.Failure {
+                message: "Could not confirm with GitHub whether PR #$number merged. Run the same command again: it continues from whatever landed.",
+            },
+        }
+        if land_pull_merged(pull) {
+            kata_land_check_landed(pull, shas[i], base)?
+        } else {
+            missing.push("#${numbers[i]}")
+        }
+    }
+    if !missing.is_empty() {
+        let shown = std.text.join(missing, " ")
+        fail kata.common.Failure {
+            message: "GitHub shows $shown as not merged (see above). Run the same command again to retry; if a stack never merges, check that stacked pull requests are enabled in the settings of $repo.",
+        }
+    }
+}
+
+priv fn kata_land_merge_stack(
+    repo: str,
+    top: str,
+    sha: str,
+) -> bool needs {
+    std.sys.Clock,
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kata.common.Failure } {
+    let put_url = "repos/$repo/pulls/$top/merge-async"
+    let answer = match land_capture_show([
+        "gh",
+        "api",
+        "--hostname",
+        "github.com",
+        "--method",
+        "PUT",
+        put_url,
+        "-f",
+        "merge_method=squash",
+        "-f",
+        "sha=$sha",
+    ]) {
+        .Some(text) => text,
+        .None => return false,
+    }
+    let initial = match land_parse_async(answer) {
+        .Some(initial) => initial,
+        .None => return false,
+    }
+    let uuid = match initial.details {
+        .Some(details) => match details.uuid {
+            .Some(uuid) => uuid.clone(),
+            .None => "",
+        },
+        .None => "",
+    }
+    let tries: u64 = 0
+    loop {
+        let status = ""
+        let failure_message = "the merge failed"
+        match land_parse_async(answer) {
+            .Some(parsed) => {
+                if parsed.status is .Some(value) {
+                    status = value.clone()
+                }
+                if parsed.details is .Some(details) {
+                    if details.message is .Some(message) {
+                        failure_message = message.clone()
+                    }
+                }
+            },
+            .None => (),
+        }
+        if status == "merged" {
+            return true
+        }
+        if status == "failed" {
+            land_warn("GitHub: $failure_message")
+            return false
+        }
+        if status == "enqueued" {
+            fail kata.common.Failure {
+                message: "GitHub added the stack to the merge queue. Run the same command again once the queue has merged it.",
+            }
+        }
+        if uuid.is_empty() {
+            return false
+        }
+        tries += 1
+        if tries > 300 {
+            fail kata.common.Failure {
+                message: "GitHub is still merging the stack. Run the same command again to see whether it landed.",
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(1000))
+        let poll_url = "repos/$repo/pulls/$top/merge-async/$uuid"
+        answer = match land_capture_show([
+            "gh",
+            "api",
+            "--hostname",
+            "github.com",
+            poll_url,
+        ]) {
+            .Some(text) => text,
+            .None => "",
+        }
+    }
+}
+
+priv fn kata_land_merge(
+    repo: str,
+    base: str,
+    numbers: [str],
+    shas: [str],
+    heads: [str],
+    task: bool,
+) needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kata.common.Failure } {
+    let protect: Vec<str> = ["kiwari", "protect", "--passed"]
+    let join_numbers = land_join(numbers, " ")
+    if task {
+        protect.push("--gate")
+        protect.push(shas[0].clone())
+    } else {
+        for sha in shas {
+            protect.push(sha.clone())
+        }
+    }
+    land_run_checked(protect.view_of())
+    let top_head = heads[heads.len() - 1].clone()
+    if !top_head.is_empty() {
+        let top_uri = land_uri(top_head)
+        let children_url = "repos/$repo/pulls?state=open&base=$top_uri&per_page=100"
+        let top_child = match land_capture_show([
+            "gh",
+            "api",
+            "--hostname",
+            "github.com",
+            children_url,
+            "--jq",
+            ".[0].number // empty",
+        ]) {
+            .Some(text) => text,
+            .None => fail kata.common.Failure {
+                message: "Could not ask GitHub which PRs sit above $top_head, so this command merged nothing. Run it again.",
+            },
+        }
+        let top_number = numbers[numbers.len() - 1].clone()
+        if !top_child.is_empty() {
+            stack_refuse_land(top_number, top_head, top_child)?
+        } else {
+            let children = stack_children(top_head)
+            if !children.is_empty() {
+                stack_refuse_land(top_number, top_head, top_child)?
+            }
+        }
+    }
+    if numbers.len() == 1 {
+        let number = numbers[0].clone()
+        let merge_sha = shas[0].clone()
+        let merge_url = "repos/$repo/pulls/$number/merge"
+        let merge_sha_arg = "sha=$merge_sha"
+        let result = land_capture_show([
+            "gh",
+            "api",
+            "--hostname",
+            "github.com",
+            "--method",
+            "PUT",
+            merge_url,
+            "-f",
+            "merge_method=squash",
+            "-f",
+            merge_sha_arg,
+        ])
+        let merged = match result {
+            .Some(text) => land_merge_succeeded(text),
+            .None => false,
+        }
+        if !merged {
+            kata_land_confirm(repo, base, numbers, shas)?
+        }
+    } else {
+        let link: Vec<str> = [
+            "env",
+            "GH_REPO=$repo",
+            "gh-stack",
+            "link",
+            "--base",
+        ]
+        link.push(base.clone())
+        for number in numbers {
+            link.push(number.clone())
+        }
+        if !land_run_to_stderr(link.view_of()) {
+            fail kata.common.Failure {
+                message: "Could not link PRs $join_numbers into a stack on GitHub, so nothing was merged.",
+            }
+        }
+        let top = numbers[numbers.len() - 1]
+        let top_sha = shas[shas.len() - 1]
+        if !kata_land_merge_stack(repo, top, top_sha)? {
+            land_warn("GitHub reported a problem merging the stack, so checking what landed.")
+        }
+        kata_land_confirm(repo, base, numbers, shas)?
+    }
+}
+
+/// Update the primary checkout to include the merge when it is on `base`.
+priv fn kata_update_primary(
+    primary: str,
+    base: str,
+) -> bool needs { std.sys.Process, std.sys.Stdio } fails { kata.common.Failure } {
+    let current = match land_capture_show([
+        "git",
+        "-C",
+        primary.clone(),
+        "symbolic-ref",
+        "--short",
+        "--quiet",
+        "HEAD",
+    ]) {
+        .Some(current) => current,
+        .None => "",
+    }
+    if current != base {
+        let where = if current.is_empty() {
+            "a detached HEAD"
+        } else {
+            current.clone()
+        }
+        land_warn("Left the main checkout at $primary on $where; switch it to $base and pull to get the merge.")
+        return false
+    }
+    let pulled = match kata.runner.inherit([
+        "git",
+        "-C",
+        primary.clone(),
+        "pull",
+        "-q",
+        "--ff-only",
+        "origin",
+        base.clone(),
+    ]) {
+        .Ok(exit) => kata.runner.is_success(exit),
+        .Err(e) => {
+            land_warn(kata.runner.describe(e))
+            false
+        },
+    }
+    if pulled {
+        land_out("Updated $base in $primary to include the merge.\n")?
+        return true
+    }
+    let quoted = land_quote(primary)
+    land_warn("Left $base in $primary as it was, because Git could not fast-forward it (see above). Resolve that, then run git -C $quoted pull --ff-only.")
+    false
+}
+
+/// Run the flake's after-merge package from the primary checkout when present.
+priv fn kata_after_merge(
+    primary: str,
+) needs {
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} {
+    if !land_is_file("$primary/flake.nix") {
+        return
+    }
+    let expression = r#"((builtins.getFlake (builtins.getEnv "PROJECT_FLAKE")).packages.${builtins.currentSystem} or { }) ? after-merge"#
+    let exposed = land_capture_show([
+        "env",
+        "PROJECT_FLAKE=$primary",
+        "nix",
+        "eval",
+        "--impure",
+        "--json",
+        "--expr",
+        expression,
+    ])
+    match exposed {
+        .Some(text) => {
+            if text != "true" {
+                return
+            }
+            let run_ok = match kata.runner.inherit([
+                "nix",
+                "run",
+                ".#after-merge",
+            ], .Some(primary.clone())) {
+                .Ok(exit) => kata.runner.is_success(exit),
+                .Err(e) => {
+                    land_warn(kata.runner.describe(e))
+                    false
+                },
+            }
+            if run_ok {
+                return
+            }
+        },
+        .None => (),
+    }
+    let quoted = land_quote(primary)
+    land_warn("WARNING: the PR is merged, but the after-merge step failed (see above). Retry with cd $quoted && nix run .#after-merge")
+}
+
+/// Squash-merge reviewed pull requests or a stack of them, then finish cleanup steps.
+pub fn kata_land(args: [str]) -> u8 needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kata.common.Failure } {
+    if args.len() < 2 || args.len() % 2 != 0 {
+        kata.common.error(kata.common.usage("land"))?
+    }
+    let numbers: Vec<str> = []
+    let shas: Vec<str> = []
+    let arg_index: u64 = 0
+    while arg_index < args.len() {
+        let number = args[arg_index]
+        let sha = args[arg_index + 1]
+        if !land_valid_pr_number(number) || !land_valid_sha(sha) {
+            kata.common.error(kata.common.usage("land"))?
+        }
+        for j in 0..numbers.len() {
+            if numbers[j] == number {
+                let message = "PR #$number is listed twice."
+                fail kata.common.Failure { message: message }
+            }
+        }
+        numbers.push(number.clone())
+        shas.push(sha.clone())
+        arg_index += 2
+    }
+    let repo = kata.common.repo()?
+    let count = numbers.len()
+    let base = ""
+    let expected = ""
+    let task = false
+    let landed: u64 = 0
+    let heads: Vec<str> = []
+    let index: u64 = 0
+    let stopped = false
+    while index < count && !stopped {
+        let number = numbers[index]
+        let sha = shas[index]
+        let pull = match land_read_pull(repo, number) {
+            .Some(pull) => pull,
+            .None => fail kata.common.Failure {
+                message: "Could not read PR #$number from GitHub, so this command merged nothing. Run it again.",
+            },
+        }
+        if index == 0 {
+            base = match land_pull_base_default_branch(pull) {
+                .Some(branch) => branch,
+                .None => fail kata.common.Failure {
+                    message: "Could not read PR #$number from GitHub, so this command merged nothing. Run it again.",
+                },
+            }
+            expected = base.clone()
+        }
+        let actual_base = land_pull_base_ref(pull)
+        epic_refuse_sprint(actual_base)?
+        let head_ref = land_pull_head_ref(pull)
+        let mut_head = ""
+        let task_epic = ""
+        if !head_ref.is_empty() {
+            epic_refuse_sprint(head_ref)?
+            task_epic = epic_of(head_ref) ?? ""
+            land_refuse_unlabelled_task(head_ref, task_epic)?
+            if land_pull_head_in_repo(pull, repo) {
+                mut_head = head_ref.clone()
+            }
+            if !task_epic.is_empty() && mut_head.is_empty() {
+                fail kata.common.Failure {
+                    message: "PR #$number comes from another repository; a task must come from this repository, so nothing was merged.",
+                }
+            }
+            if !task_epic.is_empty() && actual_base != "epic/$task_epic" {
+                fail kata.common.Failure {
+                    message: "PR #$number is a task PR and must be aimed at its recorded integration branch epic/$task_epic, not $actual_base.",
+                }
+            }
+            if count == 1 && !task_epic.is_empty() {
+                task = true
+                base = actual_base.clone()
+                expected = base.clone()
+            }
+        }
+        let merged_already = land_pull_merged(pull) &&
+            (count > 1 || land_pull_base_ref(pull) == expected)
+        if merged_already {
+            kata_land_check_landed(pull, sha, base)?
+            landed += 1
+            heads.push(mut_head.clone())
+            expected = mut_head.clone()
+        } else {
+            let open_ready = land_pull_open(pull) && !land_pull_draft(pull) &&
+                land_pull_base_ref(pull) == expected && land_pull_head_sha(pull) == sha
+            if !open_ready {
+                if landed > 0 {
+                    stopped = true
+                } else if count == 1 {
+                    if task {
+                        fail kata.common.Failure {
+                            message: "The PR must be open, ready for review, aimed at its recorded integration branch $base, and still at the reviewed SHA.",
+                        }
+                    }
+                    fail kata.common.Failure {
+                        message: "The PR must be open, ready for review, aimed at the default branch, and still at the reviewed SHA.",
+                    }
+                } else {
+                    fail kata.common.Failure {
+                        message: "PR #$number must be open, ready for review, aimed at $expected, and still at the reviewed SHA.",
+                    }
+                }
+            } else {
+                if mut_head.is_empty() && count > 1 {
+                    fail kata.common.Failure {
+                        message: "PR #$number comes from another repository; a stack needs every layer in $repo.",
+                    }
+                }
+                heads.push(mut_head.clone())
+                expected = mut_head.clone()
+            }
+        }
+        index += 1
+    }
+    let primary = kata.common.primary()?
+    if landed == count {
+        land_warn("GitHub had already merged this at the reviewed head; finishing the remaining steps.")
+    } else if landed > 0 {
+        fail kata.common.Failure {
+            message: "GitHub already merged $landed of these $count PRs, so this command merged nothing. Restack the rest onto $base with kata stack restack $base, then submit them again.",
+        }
+    } else {
+        kata_land_merge(
+            repo,
+            base,
+            numbers.view_of(),
+            shas.view_of(),
+            heads.view_of(),
+            task,
+        )?
+    }
+    for number in numbers {
+        land_out("Merged https://github.com/$repo/pull/$number\n")?
+    }
+    if !task {
+        let updated = kata_update_primary(primary, base)?
+        if updated {
+            kata_after_merge(primary)
+        } else if land_is_file("$primary/flake.nix") {
+            let quoted = land_quote(primary)
+            land_warn("Any after-merge package did not run. Once the main checkout has the merge, run cd $quoted && nix run .#after-merge if the flake has one.")
+        }
+    }
+    for i in 0..heads.len() {
+        let head = heads[i].clone()
+        if !head.is_empty() {
+            let worktree = kata.common.worktree_of(primary, head)?
+            if !worktree.is_empty() {
+                let quoted = land_quote(head)
+                let sha = shas[i]
+                if task {
+                    land_out("The work for this PR is still in $worktree on $head. Remove both with kata remove $quoted $sha; it refuses when they hold anything the PR lacks.\n")?
+                } else {
+                    land_out("The work for this PR is still in $worktree on $head. Remove both with kata remove $quoted $sha; it refuses when they hold anything the PR lacks, and then ask the person.\n")?
+                }
+            }
+        }
+    }
+    0
+}

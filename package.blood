@@ -1,0 +1,6 @@
+Package {
+    name: "kata"
+    version: "0.1.0"
+    entry: "kata.main"
+    src: "src"
+}
