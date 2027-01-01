@@ -91,34 +91,9 @@
         "type": "github"
       }
     },
-    "kintsugi": {
-      "inputs": {
-        "nixpkgs": [
-          "kiwari",
-          "nixpkgs"
-        ],
-        "playbook": [
-          "kiwari"
-        ]
-      },
-      "locked": {
-        "lastModified": 1798647121,
-        "narHash": "sha256-fpQkz+vyLTOYWYHBELDfqFwfosg6ifFe83MG0Xw3XYo=",
-        "owner": "Cody-W-Tucker",
-        "repo": "kintsugi",
-        "rev": "fdfb066de5d9de91fda17836792608332fa01263",
-        "type": "github"
-      },
-      "original": {
-        "owner": "Cody-W-Tucker",
-        "repo": "kintsugi",
-        "type": "github"
-      }
-    },
     "kiwari": {
       "inputs": {
         "iets": "iets",
-        "kintsugi": "kintsugi",
         "llm-agents": "llm-agents",
         "nib": "nib",
         "nixperf": "nixperf",
@@ -127,15 +102,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798680541,
-        "narHash": "sha256-7DqZCt6Iu6Wiw7ExYo2Q7lYvngCdlowST1RtKacyhXg=",
+        "lastModified": 1798833156,
+        "narHash": "sha256-GQtMXKxsKfz1nfCRNmHBs26YUlpsxL3DK0LMmvTzf58=",
         "owner": "Cody-W-Tucker",
         "repo": "kiwari",
-        "rev": "4efd814103bfbb4d26984c832c62dff04f968463",
+        "rev": "f7888afe4f2915a5af79d8a78f56a203cb11cd27",
         "type": "github"
       },
       "original": {
         "owner": "Cody-W-Tucker",
+        "ref": "main",
         "repo": "kiwari",
         "type": "github"
       }

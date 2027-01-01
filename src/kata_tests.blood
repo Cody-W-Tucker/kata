@@ -1,15 +1,15 @@
 namespace kata
 
 test "usage lines match command help" {
-    assert kata.common.usage("guide") == "Usage: kata guide [route|epic|stack|submit]"
-    assert kata.common.usage("status") == "Usage: kata status [PR number] | kata status --all [dirs...]"
-    assert kata.common.usage("unknown") == ""
+    assert kata.common.command_usage_or_empty("guide") == "Usage: kata guide [route|epic|stack|submit]"
+    assert kata.common.command_usage_or_empty("status") == "Usage: kata status [PR number] | kata status --all [dirs...]"
+    assert kata.common.command_usage_or_empty("unknown") == ""
 }
 
 test "runner inherit returns status" {
     provide { std.sys.Host } {
-        let code = match kata.runner.inherit(["true"]) {
-            .Ok(exit) => kata.runner.exit_code(exit),
+        let code = match kata.runner.run_with_inherited_stdio(["true"]) {
+            .Ok(exit) => kata.runner.shell_exit_code(exit),
             .Err(_) => 99,
         }
         assert code == 0

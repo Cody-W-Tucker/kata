@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eo pipefail
 export HOME="$TMPDIR"
-blood lint
+blood lint --dead --offline
 blood test
 mkdir -p "$KATA_OUT/bin" "$KATA_OUT/libexec" "$KATA_OUT/share/kata"
 cp -r skills/kata/. "$KATA_OUT/share/kata/"

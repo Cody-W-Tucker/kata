@@ -1,16 +1,11 @@
 namespace kata.runner
 
-/// How to run a child process.
 pub struct Options {
-    /// Working directory; the current directory when absent.
     pub cwd: Option<str> = .None,
-    /// Text fed to the child's standard input in capture mode.
     pub stdin: Option<str> = .None,
-    /// Wall-clock limit in milliseconds; 0 or absent means no timeout.
     pub timeout_ms: Option<u64> = .None,
 }
 
-/// What a captured child produced and how it ended.
 pub struct Completed {
     pub exit: std.sys.Exit,
     pub stdout: str,
@@ -18,7 +13,6 @@ pub struct Completed {
     pub timed_out: bool,
 }
 
-/// What a captured child produced as raw bytes and how it ended.
 pub struct CompletedBytes {
     pub exit: std.sys.Exit,
     pub stdout: Vec<u8>,
@@ -26,17 +20,12 @@ pub struct CompletedBytes {
     pub timed_out: bool,
 }
 
-/// How to run a child process with raw byte standard input.
 pub struct BytesOptions {
-    /// Working directory; the current directory when absent.
     pub cwd: Option<str> = .None,
-    /// Bytes fed to the child's standard input.
     pub stdin: Option<Vec<u8>> = .None,
-    /// Wall-clock limit in milliseconds; 0 or absent means no timeout.
     pub timeout_ms: Option<u64> = .None,
 }
 
-/// A child process could not be run or handled.
 pub enum Error {
     EmptyArgv,
     Spawn { argv: Vec<str>, cause: std.sys.IoError },
@@ -186,11 +175,7 @@ priv fn run_piped(
         })
 }
 
-/// Run `argv` without a shell and capture its standard output and error.
-/// Output is decoded as UTF-8 with replacement characters for invalid bytes;
-/// use `capture_bytes` when a caller needs the raw bytes or strict decoding.
-/// A nonzero exit is returned in `Completed.exit`, not as an error.
-pub fn capture(
+pub fn capture_lossy_utf8_with_status(
     argv: [str],
     options: Options = .{},
 ) -> Result<Completed, Error> needs { std.sys.Process } {
@@ -222,26 +207,22 @@ pub fn capture(
     })
 }
 
-/// Run `argv` without a shell and require a zero exit code.
-pub fn check(
+pub fn capture_text_or_fail_on_nonzero(
     argv: [str],
     options: Options = .{},
 ) -> Result<Completed, Error> needs { std.sys.Process } {
-    let completed = match capture(argv, options) {
+    let completed = match capture_lossy_utf8_with_status(argv, options) {
         .Ok(completed) => completed,
         .Err(e) => return .Err(e),
     }
-    if is_success(completed.exit) && !completed.timed_out {
+    if exited_zero(completed.exit) && !completed.timed_out {
         .Ok(completed)
     } else {
         .Err(.Nonzero { argv: clone_argv(argv), result: completed })
     }
 }
 
-/// Run `argv` without a shell and capture its raw output bytes.
-/// Output beyond `std.sys.MAX_CAPTURE_BYTES` on either stream is an error.
-/// A nonzero exit is returned in `CompletedBytes.exit`, not as an error.
-pub fn capture_bytes(
+pub fn capture_bytes_with_status(
     argv: [str],
     options: BytesOptions = .{},
 ) -> Result<CompletedBytes, Error> needs { std.sys.Process } {
@@ -273,24 +254,22 @@ pub fn capture_bytes(
     })
 }
 
-/// Run `argv` without a shell and require a zero exit code, capturing raw bytes.
-pub fn check_bytes(
+pub fn capture_bytes_or_fail_on_nonzero(
     argv: [str],
     options: BytesOptions = .{},
 ) -> Result<CompletedBytes, Error> needs { std.sys.Process } {
-    let completed = match capture_bytes(argv, options) {
+    let completed = match capture_bytes_with_status(argv, options) {
         .Ok(completed) => completed,
         .Err(e) => return .Err(e),
     }
-    if is_success(completed.exit) && !completed.timed_out {
+    if exited_zero(completed.exit) && !completed.timed_out {
         .Ok(completed)
     } else {
         .Err(.NonzeroBytes { argv: clone_argv(argv), result: completed })
     }
 }
 
-/// Run `argv` without a shell with standard input, output and error inherited.
-pub fn inherit(
+pub fn run_with_inherited_stdio(
     argv: [str],
     cwd: Option<str> = .None,
 ) -> Result<std.sys.Exit, Error> needs { std.sys.Process } {
@@ -318,8 +297,7 @@ pub fn inherit(
     .Ok(exit)
 }
 
-/// Whether an exit status is success.
-pub fn is_success(exit: std.sys.Exit) -> bool {
+pub fn exited_zero(exit: std.sys.Exit) -> bool {
     match exit {
         .Code { code } => code == 0,
         .Signal { .. } => false,
@@ -327,8 +305,7 @@ pub fn is_success(exit: std.sys.Exit) -> bool {
     }
 }
 
-/// The shell-style exit code for a status.
-pub fn exit_code(exit: std.sys.Exit) -> u8 {
+pub fn shell_exit_code(exit: std.sys.Exit) -> u8 {
     match exit {
         .Code { code } => code,
         .Signal { number } => 128 + number,
@@ -336,8 +313,7 @@ pub fn exit_code(exit: std.sys.Exit) -> u8 {
     }
 }
 
-/// A human-readable description of the command's name.
-priv fn command_name(argv: Vec<str>) -> str {
+priv fn command_display_name(argv: Vec<str>) -> str {
     if argv.is_empty() {
         "command"
     } else {
@@ -345,8 +321,7 @@ priv fn command_name(argv: Vec<str>) -> str {
     }
 }
 
-/// A human-readable description of a status.
-priv fn status_label(exit: std.sys.Exit) -> str {
+priv fn format_exit_status(exit: std.sys.Exit) -> str {
     match exit {
         .Code { code } => "exit $code",
         .Signal { number } => "signal $number",
@@ -354,21 +329,20 @@ priv fn status_label(exit: std.sys.Exit) -> str {
     }
 }
 
-/// A human-readable message for a runner error.
-pub fn describe(error: Error) -> str {
+pub fn format_process_error(error: Error) -> str {
     match error {
         .EmptyArgv => "empty command",
         .Spawn { argv, cause } => {
-            let name = command_name(argv)
+            let name = command_display_name(argv)
             "could not run $name: $cause"
         },
         .Stdin { argv, cause } => {
-            let name = command_name(argv)
+            let name = command_display_name(argv)
             "could not write to $name: $cause"
         },
         .Nonzero { argv, result } => {
-            let name = command_name(argv)
-            let label = status_label(result.exit)
+            let name = command_display_name(argv)
+            let label = format_exit_status(result.exit)
             let detail = result.stderr.trim()
             if detail.is_empty() {
                 "$name failed ($label)"
@@ -377,8 +351,8 @@ pub fn describe(error: Error) -> str {
             }
         },
         .NonzeroBytes { argv, result } => {
-            let name = command_name(argv)
-            let label = status_label(result.exit)
+            let name = command_display_name(argv)
+            let label = format_exit_status(result.exit)
             let detail = std.sys.decode_utf8_lossy(result.stderr).trim()
             if detail.is_empty() {
                 "$name failed ($label)"

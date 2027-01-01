@@ -571,28 +571,28 @@ pub fn status(
         return status_all(dirs)?
     }
     if args.len() > 1 {
-        kata.common.error(kata.common.usage("status"))?
+        kata.common.fail_with_message(kata.common.command_usage_or_empty("status"))?
     }
     let arg = if args.len() == 1 { args[0] } else { "" }
     if !status_number_arg(arg) {
-        kata.common.error(kata.common.usage("status"))?
+        kata.common.fail_with_message(kata.common.command_usage_or_empty("status"))?
     }
-    let repo = kata.common.repo()?
+    let repo = kata.common.origin_owner_and_repo()?
     let number = ""
     let branch = ""
     if !arg.is_empty() {
         number = arg.clone()
     } else {
-        let branch_out = match kata.runner.capture(["git", "symbolic-ref", "--short", "--quiet", "HEAD"]) {
+        let branch_out = match kata.runner.capture_lossy_utf8_with_status(["git", "symbolic-ref", "--short", "--quiet", "HEAD"]) {
             .Ok(out) => out,
-            .Err(_) => fail kata.common.Failure { message: kata.common.usage("status") },
+            .Err(_) => fail kata.common.Failure { message: kata.common.command_usage_or_empty("status") },
         }
-        if !kata.runner.is_success(branch_out.exit) || branch_out.timed_out {
-            kata.common.error(kata.common.usage("status"))?
+        if !kata.runner.exited_zero(branch_out.exit) || branch_out.timed_out {
+            kata.common.fail_with_message(kata.common.command_usage_or_empty("status"))?
         }
-        branch = kata.common.chomp(branch_out.stdout)
+        branch = kata.common.strip_trailing_newlines(branch_out.stdout)
         let owner = status_repo_owner(repo)
-        let gh_out = match kata.runner.capture([
+        let gh_out = match kata.runner.capture_lossy_utf8_with_status([
             "gh",
             "api",
             "--hostname",
@@ -602,19 +602,19 @@ pub fn status(
             ".[0].number // empty",
         ]) {
             .Ok(out) => out,
-            .Err(e) => fail kata.common.Failure { message: kata.runner.describe(e) },
+            .Err(e) => fail kata.common.Failure { message: kata.runner.format_process_error(e) },
         }
-        if !kata.runner.is_success(gh_out.exit) || gh_out.timed_out {
+        if !kata.runner.exited_zero(gh_out.exit) || gh_out.timed_out {
             if !gh_out.stderr.is_empty() {
                 epic_emit_err(gh_out.stderr)?
             }
-            kata.common.error("Could not read the open pull request for $branch from GitHub.")?
+            kata.common.fail_with_message("Could not read the open pull request for $branch from GitHub.")?
         }
-        number = kata.common.chomp(gh_out.stdout)
+        number = kata.common.strip_trailing_newlines(gh_out.stdout)
         if number.is_empty() {
-            epic_refuse_sprint(branch)?
+            reject_legacy_sprint_or_part_branch(branch)?
             let printed_epic = ""
-            let task_epic_opt: Option<str> = epic_of(branch)
+            let task_epic_opt: Option<str> = recorded_epic_branch(branch)
             match task_epic_opt {
                 .Some(value) => printed_epic = value,
                 .None => {},
@@ -627,14 +627,14 @@ pub fn status(
             }
             if branch.starts_with("epic/") {
                 let epic = branch[5..branch.len()].clone()
-                kata.common.error(
+                kata.common.fail_with_message(
                     "No open PR for $branch yet; submit it with kata epic submit $epic.",
                 )?
             }
-            kata.common.error("No open PR for $branch yet; submit it with kata submit.")?
+            kata.common.fail_with_message("No open PR for $branch yet; submit it with kata submit.")?
         }
     }
-    let pr_out = match kata.runner.capture([
+    let pr_out = match kata.runner.capture_lossy_utf8_with_status([
         "gh",
         "api",
         "--hostname",
@@ -642,13 +642,13 @@ pub fn status(
         "repos/$repo/pulls/$number",
     ]) {
         .Ok(out) => out,
-        .Err(e) => fail kata.common.Failure { message: kata.runner.describe(e) },
+        .Err(e) => fail kata.common.Failure { message: kata.runner.format_process_error(e) },
     }
-    if !kata.runner.is_success(pr_out.exit) || pr_out.timed_out {
+    if !kata.runner.exited_zero(pr_out.exit) || pr_out.timed_out {
         if !pr_out.stderr.is_empty() {
             epic_emit_err(pr_out.stderr)?
         }
-        kata.common.error("Could not read PR #$number from GitHub.")?
+        kata.common.fail_with_message("Could not read PR #$number from GitHub.")?
     }
     let decoded: Option<StatusPull> = try std.json.decode<StatusPull>(pr_out.stdout)
     let pr = match decoded {
@@ -663,10 +663,10 @@ pub fn status(
         .Some(value) => value,
         .None => fail kata.common.Failure { message: "Could not read PR #$number from GitHub." },
     }
-    epic_refuse_sprint(ref)?
-    epic_refuse_sprint(status_opt_or(status_pr_base_ref(pr), ""))?
+    reject_legacy_sprint_or_part_branch(ref)?
+    reject_legacy_sprint_or_part_branch(status_opt_or(status_pr_base_ref(pr), ""))?
     let epic_ref = ref.starts_with("epic/")
-    let task_epic_opt: Option<str> = epic_of(ref)
+    let task_epic_opt: Option<str> = recorded_epic_branch(ref)
     let task_epic = match task_epic_opt {
         .Some(value) => value,
         .None => "",
@@ -689,15 +689,15 @@ pub fn status(
     epic_emit("PR:    https://github.com/$repo/pull/$number ($status_label)\n")?
     epic_emit("Head:  $sha\n")?
     stack_print_status(ref)?
-    let tip: Option<str> = match kata.runner.capture([
+    let tip: Option<str> = match kata.runner.capture_lossy_utf8_with_status([
         "git",
         "rev-parse",
         "--verify",
         "--quiet",
         "refs/heads/$ref^{commit}",
     ]) {
-        .Ok(out) => if kata.runner.is_success(out.exit) && !out.timed_out {
-            .Some(kata.common.chomp(out.stdout))
+        .Ok(out) => if kata.runner.exited_zero(out.exit) && !out.timed_out {
+            .Some(kata.common.strip_trailing_newlines(out.stdout))
         } else {
             .None
         },
@@ -708,43 +708,43 @@ pub fn status(
             .Some(value) => value,
             .None => "",
         }
-        let has_commit = match kata.runner.capture(
+        let has_commit = match kata.runner.capture_lossy_utf8_with_status(
             ["git", "cat-file", "-e", "$sha^{commit}"],
         ) {
-            .Ok(out) => kata.runner.is_success(out.exit) && !out.timed_out,
+            .Ok(out) => kata.runner.exited_zero(out.exit) && !out.timed_out,
             .Err(_) => false,
         }
         let fetched = has_commit
         if !fetched {
-            fetched = match kata.runner.capture(
+            fetched = match kata.runner.capture_lossy_utf8_with_status(
                 ["git", "fetch", "-q", "origin", "refs/pull/$number/head"],
             ) {
-                .Ok(out) => kata.runner.is_success(out.exit) && !out.timed_out,
+                .Ok(out) => kata.runner.exited_zero(out.exit) && !out.timed_out,
                 .Err(_) => false,
             }
         }
         if !fetched {
             epic_emit("Could not fetch the head to compare it with the local $ref.\n")?
         } else {
-            let missing_out = match kata.runner.capture(
+            let missing_out = match kata.runner.capture_lossy_utf8_with_status(
                 ["git", "log", "--format=  %h %s", "$tip_value..$sha"],
             ) {
                 .Ok(out) => out,
                 .Err(_) => fail kata.common.Failure { message: "Could not compare the PR with $ref." },
             }
-            let missing = kata.common.chomp(missing_out.stdout)
+            let missing = kata.common.strip_trailing_newlines(missing_out.stdout)
             if !missing.is_empty() {
                 epic_emit(
                     "On the PR but not in the local $ref; read them before merging. kata submit brings them in under any new commits:\n$missing\n",
                 )?
             }
-            let local_only_out = match kata.runner.capture(
+            let local_only_out = match kata.runner.capture_lossy_utf8_with_status(
                 ["git", "log", "--format=  %h %s", "$sha..$tip_value"],
             ) {
                 .Ok(out) => out,
                 .Err(_) => fail kata.common.Failure { message: "Could not compare the PR with $ref." },
             }
-            let local_only = kata.common.chomp(local_only_out.stdout)
+            let local_only = kata.common.strip_trailing_newlines(local_only_out.stdout)
             if !local_only.is_empty() {
                 epic_emit(
                     "In the local $ref but not on the PR; submit them before merging:\n$local_only\n",
@@ -763,7 +763,7 @@ pub fn status(
             let open_ready = state == .Some("open") && !status_pr_draft(pr)
             if open_ready {
                 let encoded = epic_uri_encode(ref)?
-                let child_out = match kata.runner.capture([
+                let child_out = match kata.runner.capture_lossy_utf8_with_status([
                     "gh",
                     "api",
                     "--hostname",
@@ -773,15 +773,15 @@ pub fn status(
                     ".[0].number // empty",
                 ]) {
                     .Ok(out) => out,
-                    .Err(e) => fail kata.common.Failure { message: kata.runner.describe(e) },
+                    .Err(e) => fail kata.common.Failure { message: kata.runner.format_process_error(e) },
                 }
-                if !kata.runner.is_success(child_out.exit) || child_out.timed_out {
+                if !kata.runner.exited_zero(child_out.exit) || child_out.timed_out {
                     if !child_out.stderr.is_empty() {
                         epic_emit_err(child_out.stderr)?
                     }
-                    kata.common.error("Could not read pull requests targeting $ref from GitHub.")?
+                    kata.common.fail_with_message("Could not read pull requests targeting $ref from GitHub.")?
                 }
-                let child_pr = kata.common.chomp(child_out.stdout)
+                let child_pr = kata.common.strip_trailing_newlines(child_out.stdout)
                 let child_layers = stack_children(ref)
                 if !child_pr.is_empty() || child_layers.len() > 0 {
                     epic_emit("Not ready to land: PRs targeting $ref are still open.\n")?
@@ -803,7 +803,7 @@ pub fn status(
         return 0
     }
     let encoded = epic_uri_encode(ref)?
-    let child_out = match kata.runner.capture([
+    let child_out = match kata.runner.capture_lossy_utf8_with_status([
         "gh",
         "api",
         "--hostname",
@@ -813,15 +813,15 @@ pub fn status(
         ".[0].number // empty",
     ]) {
         .Ok(out) => out,
-        .Err(e) => fail kata.common.Failure { message: kata.runner.describe(e) },
+        .Err(e) => fail kata.common.Failure { message: kata.runner.format_process_error(e) },
     }
-    if !kata.runner.is_success(child_out.exit) || child_out.timed_out {
+    if !kata.runner.exited_zero(child_out.exit) || child_out.timed_out {
         if !child_out.stderr.is_empty() {
             epic_emit_err(child_out.stderr)?
         }
-        kata.common.error("Could not read pull requests targeting $ref from GitHub.")?
+        kata.common.fail_with_message("Could not read pull requests targeting $ref from GitHub.")?
     }
-    let child_pr = kata.common.chomp(child_out.stdout)
+    let child_pr = kata.common.strip_trailing_newlines(child_out.stdout)
     let child_layers = stack_children(ref)
     if epic_ref {
         if !child_pr.is_empty() || child_layers.len() > 0 {
@@ -839,8 +839,8 @@ pub fn status(
     if base_ref == default_branch {
         if state == .Some("open") && !status_pr_draft(pr) {
             let base_text = status_opt_text(base_ref)
-            let base_encoded = kata.common.compare_ref(base_text)?
-            let ref_encoded = kata.common.compare_ref(ref)?
+            let base_encoded = kata.common.encode_ref_preserving_slashes(base_text)?
+            let ref_encoded = kata.common.encode_ref_preserving_slashes(ref)?
             epic_emit(
                 "Review: https://github.com/$repo/compare/$base_encoded...$ref_encoded\n",
             )?
@@ -881,7 +881,7 @@ pub fn status(
         next_seen.push("$layer ")
         seen = next_seen
         let owner = status_repo_owner(repo)
-        let below_out = match kata.runner.capture([
+        let below_out = match kata.runner.capture_lossy_utf8_with_status([
             "gh",
             "api",
             "--hostname",
@@ -891,15 +891,15 @@ pub fn status(
             ".[0] // empty",
         ]) {
             .Ok(out) => out,
-            .Err(e) => fail kata.common.Failure { message: kata.runner.describe(e) },
+            .Err(e) => fail kata.common.Failure { message: kata.runner.format_process_error(e) },
         }
-        if !kata.runner.is_success(below_out.exit) || below_out.timed_out {
+        if !kata.runner.exited_zero(below_out.exit) || below_out.timed_out {
             if !below_out.stderr.is_empty() {
                 epic_emit_err(below_out.stderr)?
             }
-            kata.common.error("Could not read pull requests for layer $layer from GitHub.")?
+            kata.common.fail_with_message("Could not read pull requests for layer $layer from GitHub.")?
         }
-        let below_text = kata.common.chomp(below_out.stdout)
+        let below_text = kata.common.strip_trailing_newlines(below_out.stdout)
         if below_text.is_empty() {
             reason = "layer $layer has no open PR; submit it first".clone()
         } else {
@@ -945,8 +945,8 @@ pub fn status(
     } else {
         let count = layers.len() / 2 + 1
         epic_emit("Stack of $count PRs on $default, bottom to top.\n")?
-        let default_encoded = kata.common.compare_ref(default)?
-        let ref_encoded = kata.common.compare_ref(ref)?
+        let default_encoded = kata.common.encode_ref_preserving_slashes(default)?
+        let ref_encoded = kata.common.encode_ref_preserving_slashes(ref)?
         epic_emit(
             "Review the whole stack: https://github.com/$repo/compare/$default_encoded...$ref_encoded\n",
         )?
@@ -970,7 +970,7 @@ priv fn status_all(dirs: Vec<str>) -> u8 needs {
     let failed = false
     epic_emit("REPOSITORY\tBRANCH\tSTACK\tFILES\tINTEGRATION\tSTARTED_BY\tPR\tCHECKS\tPATH\n")?
     for dir in dirs {
-        let trees_out: Option<kata.runner.Completed> = match kata.runner.capture([
+        let trees_out: Option<kata.runner.Completed> = match kata.runner.capture_lossy_utf8_with_status([
             "wt",
             "-C",
             dir.clone(),
@@ -980,7 +980,7 @@ priv fn status_all(dirs: Vec<str>) -> u8 needs {
             .Ok(out) => .Some(out),
             .Err(e) => {
                 epic_emit_err(
-                    "kata: Could not read the worktree list for $dir: ${kata.runner.describe(e)}.\n",
+                    "kata: Could not read the worktree list for $dir: ${kata.runner.format_process_error(e)}.\n",
                 )?
                 failed = true
                 continue
@@ -992,7 +992,7 @@ priv fn status_all(dirs: Vec<str>) -> u8 needs {
                 continue
             },
             .Some(out) => {
-                if !kata.runner.is_success(out.exit) || out.timed_out {
+                if !kata.runner.exited_zero(out.exit) || out.timed_out {
                     if !out.stderr.is_empty() {
                         epic_emit_err(out.stderr)?
                     }
@@ -1038,7 +1038,7 @@ priv fn status_all(dirs: Vec<str>) -> u8 needs {
         let github_repo = status_github_repo(wt_repo)
         let attempted = status_valid_github_repo(github_repo)
         let prs: Option<Vec<OpenPr>> = if attempted {
-            let pr_out = kata.runner.capture([
+            let pr_out = kata.runner.capture_lossy_utf8_with_status([
                 "env",
                 "GH_PROMPT_DISABLED=1",
                 "gh",
@@ -1057,7 +1057,7 @@ priv fn status_all(dirs: Vec<str>) -> u8 needs {
                 .Ok(out) => .Some(out),
                 .Err(e) => {
                     epic_emit_err(
-                        "kata: Could not read the open pull request list from GitHub: ${kata.runner.describe(e)}.\n",
+                        "kata: Could not read the open pull request list from GitHub: ${kata.runner.format_process_error(e)}.\n",
                     )?
                     failed = true
                     continue
@@ -1066,7 +1066,7 @@ priv fn status_all(dirs: Vec<str>) -> u8 needs {
             match completed {
                 .None => .None,
                 .Some(out) => {
-                    if !kata.runner.is_success(out.exit) || out.timed_out {
+                    if !kata.runner.exited_zero(out.exit) || out.timed_out {
                         if !out.stderr.is_empty() {
                             epic_emit_err(out.stderr)?
                         }
@@ -1112,7 +1112,7 @@ priv fn status_all(dirs: Vec<str>) -> u8 needs {
         } else {
             .None
         }
-        let owners_out = match kata.runner.capture([
+        let owners_out = match kata.runner.capture_lossy_utf8_with_status([
             "git",
             "-C",
             dir.clone(),
@@ -1124,7 +1124,7 @@ priv fn status_all(dirs: Vec<str>) -> u8 needs {
             .Ok(out) => out.stdout,
             .Err(_) => "",
         }
-        let parents_out = match kata.runner.capture([
+        let parents_out = match kata.runner.capture_lossy_utf8_with_status([
             "git",
             "-C",
             dir.clone(),
@@ -1136,7 +1136,7 @@ priv fn status_all(dirs: Vec<str>) -> u8 needs {
             .Ok(out) => out.stdout,
             .Err(_) => "",
         }
-        let pendings_out = match kata.runner.capture([
+        let pendings_out = match kata.runner.capture_lossy_utf8_with_status([
             "git",
             "-C",
             dir.clone(),
