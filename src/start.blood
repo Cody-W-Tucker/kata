@@ -142,7 +142,7 @@ pub fn kata_start(args: [str]) -> u8 needs {
         }
         let directory = if positional.len() > 1 { positional[1].clone() } else { "" }
         let labels: Vec<(str, str)> = [("projectSprint", epic.clone())]
-        return kata_start_worktree_record(primary, branch, "origin/epic/$epic", directory, labels)?
+        return kata_start_worktree_record(primary, branch, .{ base: "origin/epic/$epic", directory: directory }, labels)?
     }
     let branch = positional[0].clone()
     if branch.starts_with("-") {
@@ -179,7 +179,7 @@ pub fn kata_start(args: [str]) -> u8 needs {
             ("projectStackParent", from.clone()),
             ("projectStackBase", rev),
         ]
-        let status = kata_start_worktree_record(primary, branch, from, directory, labels)?
+        let status = kata_start_worktree_record(primary, branch, .{ base: from, directory: directory }, labels)?
         if status != 0 {
             return status
         }
@@ -201,14 +201,18 @@ pub fn kata_start(args: [str]) -> u8 needs {
     let rev = kata.common.strip_trailing_newlines(rev_run.stdout)
     let directory = if positional.len() > 1 { positional[1].clone() } else { "" }
     let labels: Vec<(str, str)> = [("projectStackBase", rev)]
-    return kata_start_worktree_record(primary, branch, "origin/$base", directory, labels)?
+    return kata_start_worktree_record(primary, branch, .{ base: "origin/$base", directory: directory }, labels)?
+}
+
+pub struct WorktreeOptions {
+    pub base: str,
+    pub directory: str = "",
 }
 
 pub fn kata_start_worktree(
     primary: str,
     branch: str,
-    base: str,
-    directory: str = "",
+    options: WorktreeOptions,
 ) -> u8 needs {
     std.sys.Env,
     std.sys.Process,
@@ -223,11 +227,11 @@ pub fn kata_start_worktree(
         "--no-hooks",
         "--yes",
         "--base",
-        base.clone(),
+        options.base.clone(),
     ]
-    if !directory.is_empty() {
+    if !options.directory.is_empty() {
         args.push("--path")
-        args.push(directory.clone())
+        args.push(options.directory.clone())
     }
     args.push(branch.clone())
     let cmd = std.sys.command(args[0].clone())
@@ -252,7 +256,7 @@ pub fn kata_start_worktree(
     }
     let status = kata.runner.shell_exit_code(out.status)
     let worktree = kata.common.branch_worktree_path_or_empty(primary, branch)?
-    if !directory.is_empty() || existed || !kata_start_ref_exists(".", branch) ||
+    if !options.directory.is_empty() || existed || !kata_start_ref_exists(".", branch) ||
         !worktree.is_empty() {
         if !wt_output.is_empty() {
             kata_start_warn(wt_output)
@@ -285,7 +289,7 @@ pub fn kata_start_worktree(
     fallback.push("/worktrees/")
     fallback.push(relative)
     fallback.push("/")
-    fallback.push(branch.clone())
+    fallback.push(branch)
     let deleted = kata_start_live(["git", "branch", "-D", "--", branch.clone()])
     if !kata.runner.exited_zero(deleted) {
         return status
@@ -298,7 +302,7 @@ pub fn kata_start_worktree(
         "--no-hooks",
         "--yes",
         "--base",
-        base.clone(),
+        options.base.clone(),
     ]
     retry_args.push("--path")
     retry_args.push(fallback)
@@ -346,15 +350,20 @@ pub fn kata_record_owner(branch: str) -> bool needs {
     }
 }
 
-pub fn kata_start_undo(
+@derive(Copy)
+priv struct BeforeStart {
+    priv branch_existed: bool,
+    priv worktree_existed: bool,
+}
+
+priv fn kata_start_undo(
     primary: str,
     branch: str,
-    branch_existed: bool,
-    worktree_existed: bool,
+    before: BeforeStart,
 ) needs {
     std.sys.Process,
 } fails { kata.common.Failure } {
-    if !worktree_existed {
+    if !before.worktree_existed {
         let worktree = kata.common.branch_worktree_path_or_empty(primary, branch)?
         if !worktree.is_empty() {
             let removed = match kata.runner.capture_lossy_utf8_with_status([
@@ -385,7 +394,7 @@ pub fn kata_start_undo(
             }
         }
     }
-    if !branch_existed && kata.common.branch_worktree_path_or_empty(primary, branch)?.is_empty() &&
+    if !before.branch_existed && kata.common.branch_worktree_path_or_empty(primary, branch)?.is_empty() &&
         kata_start_ref_exists(primary, branch) {
         let deleted = match kata.runner.capture_lossy_utf8_with_status([
             "git",
@@ -412,11 +421,10 @@ pub fn kata_start_undo(
     }
 }
 
-pub fn kata_start_record(
+priv fn kata_start_record(
     primary: str,
     branch: str,
-    branch_existed: bool,
-    worktree_existed: bool,
+    before: BeforeStart,
     labels: Vec<(str, str)>,
 ) needs {
     std.sys.Env,
@@ -453,17 +461,17 @@ pub fn kata_start_record(
         i += 1
     }
     if failed {
-        kata_start_undo(primary, branch, branch_existed, worktree_existed)?
+        kata_start_undo(primary, branch, before)?
         let remaining = ""
         let removals = ""
-        if !worktree_existed {
+        if !before.worktree_existed {
             let worktree = kata.common.branch_worktree_path_or_empty(primary, branch)?
             if !worktree.is_empty() {
                 remaining = "the worktree at $worktree"
                 removals = "git -C ${kata_start_bash_quote(primary)} worktree remove --force ${kata_start_bash_quote(worktree)}"
             }
         }
-        if !branch_existed && kata_start_ref_exists(primary, branch) {
+        if !before.branch_existed && kata_start_ref_exists(primary, branch) {
             if !remaining.is_empty() {
                 remaining.push(" and ")
             }
@@ -477,7 +485,7 @@ pub fn kata_start_record(
         if !remaining.is_empty() {
             kata.common.fail_with_message("Could not record the labels for $branch. Still present from this command: $remaining. Remove with: $removals. Fix the Git config failure and run kata start again.")?
         }
-        if !branch_existed && !worktree_existed {
+        if !before.branch_existed && !before.worktree_existed {
             kata.common.fail_with_message("Could not record the labels for $branch, so the worktree and branch this command created were removed. Fix the Git config failure and run kata start again.")?
         }
         kata.common.fail_with_message("Could not record the labels for $branch, so only state this command created was removed. Fix the Git config failure and run kata start again.")?
@@ -487,21 +495,22 @@ pub fn kata_start_record(
 pub fn kata_start_worktree_record(
     primary: str,
     branch: str,
-    base: str,
-    directory: str = "",
+    options: WorktreeOptions,
     labels: Vec<(str, str)> = [],
 ) -> u8 needs {
     std.sys.Env,
     std.sys.Process,
     std.sys.Stdio,
 } fails { kata.common.Failure } {
-    let branch_existed = kata_start_ref_exists(".", branch)
-    let worktree_existed = !kata.common.branch_worktree_path_or_empty(primary, branch)?.is_empty()
-    let status = kata_start_worktree(primary, branch, base, directory)?
+    let before = BeforeStart {
+        branch_existed: kata_start_ref_exists(".", branch),
+        worktree_existed: !kata.common.branch_worktree_path_or_empty(primary, branch)?.is_empty(),
+    }
+    let status = kata_start_worktree(primary, branch, options)?
     if status != 0 {
         return status
     }
-    kata_start_record(primary, branch, branch_existed, worktree_existed, labels)?
+    kata_start_record(primary, branch, before, labels)?
     0
 }
 

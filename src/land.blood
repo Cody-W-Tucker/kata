@@ -58,7 +58,9 @@ priv fn land_out(
 
 priv fn land_err_raw(text: str) needs { std.sys.Stdio } {
     if !text.is_empty() {
-        let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(text))
+        std.sys.Stdio.write_err_bytes(std.bytes.of_str(text)) catch {
+            e => land_warn("kata land: could not forward command output to stderr: $e"),
+        }
     }
 }
 

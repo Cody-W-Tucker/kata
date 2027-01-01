@@ -724,7 +724,7 @@ priv fn epic_submit_prepare(
             if !fetched {
                 kata.common.fail_with_message("Could not fetch origin's $branch.")?
             }
-            let started = kata_start_worktree(primary, branch, "origin/$branch", "")?
+            let started = kata_start_worktree(primary, branch, .{ base: "origin/$branch" })?
             if started != 0 {
                 std.sys.Process.exit(started)
             }

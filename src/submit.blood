@@ -88,7 +88,7 @@ pub fn kata_submit_format(
 } fails { kata.common.Failure } {
     let root_run = kata_submit_require(
         ["git", "rev-parse", "--show-toplevel"],
-        kata_submit_opts(dir.clone()),
+        kata_submit_opts(dir),
     )?
     let root = kata.common.strip_trailing_newlines(root_run.stdout)
     let flake = match kata.runner.capture_lossy_utf8_with_status(["test", "-f", "${root}/flake.nix"]) {
@@ -113,7 +113,7 @@ pub fn kata_submit_format(
             "--expr",
             expr,
         ],
-        kata_submit_opts(dir.clone()),
+        kata_submit_opts(dir),
     ) {
         .Ok(out) => out,
         .Err(_) => return,
@@ -166,7 +166,7 @@ pub fn kata_require_no_mistakes(
     }
     let present = match kata.runner.capture_lossy_utf8_with_status(
         ["git", "remote", "get-url", "no-mistakes"],
-        kata_submit_opts(dir.clone()),
+        kata_submit_opts(dir),
     ) {
         .Ok(out) => kata_submit_ok(out),
         .Err(_) => false,
@@ -210,7 +210,7 @@ pub fn kata_submit(
             kata.common.fail_with_message(kata.common.command_usage_or_empty("submit"))?
         }
         let path = args[i + 1].clone()
-        if !kata_submit_file_readable(path.clone()) {
+        if !kata_submit_file_readable(path) {
             kata.common.fail_with_message("No readable intent file at $path.")?
         }
         let content = kata_submit_run(["grep", "-q", "[^[:space:]]", path.clone()])?
@@ -292,27 +292,27 @@ priv fn kata_submit_locked(
     std.sys.Process,
     std.sys.Stdio,
 } fails { kata.common.Failure } {
-    let lock = kata.common.wait_for_worktree_lock(root.clone())?
+    let lock = kata.common.wait_for_worktree_lock(root)?
     defer kata.common.release_worktree_lock(move lock)
-    kata.common.reject_rebase_in_progress(root.clone())?
+    kata.common.reject_rebase_in_progress(root)?
     let branch_run = kata_submit_run(
         ["git", "symbolic-ref", "--short", "--quiet", "HEAD"],
-        kata_submit_opts(root.clone()),
+        kata_submit_opts(root),
     )?
     if !kata_submit_ok(branch_run) {
         kata.common.fail_with_message("Use a named feature branch.")?
     }
     let branch = kata.common.strip_trailing_newlines(branch_run.stdout)
     reject_legacy_sprint_or_part_branch(branch)?
-    kata_require_no_mistakes(root.clone())?
+    kata_require_no_mistakes(root)?
     let base_args: Vec<str> = []
     if intent.len() == 0 {
         kata_submit_warn("Reattaching to the No Mistakes run for $branch")
     } else {
-        kata_submit_pending_guard(branch, force, root.clone())?
+        kata_submit_pending_guard(branch, force, root)?
         let changes = kata_submit_require(
             ["git", "status", "--porcelain"],
-            kata_submit_opts(root.clone()),
+            kata_submit_opts(root),
         )?
         if !changes.stdout.is_empty() {
             kata.common.fail_with_message("Commit your work before submitting it.")?
@@ -321,17 +321,17 @@ priv fn kata_submit_locked(
             let epic_name = branch[5..]
             kata.common.fail_with_message("Submit the epic with: kata epic submit $epic_name")?
         }
-        let task_epic = recorded_epic_branch(branch, root.clone()) ?? ""
+        let task_epic = recorded_epic_branch(branch, root) ?? ""
         epic_refuse_unlabelled_task(branch)?
         if !task_epic.is_empty() && !requested_base.is_empty() {
             kata.common.fail_with_message("A task is submitted to epic/$task_epic; do not pass --base.")?
         }
-        kata_catch_up(branch, root.clone())?
+        kata_catch_up(branch, root)?
         if task_epic.is_empty() {
-            kata_submit_restack(branch, requested_base, root.clone())?
+            kata_submit_restack(branch, requested_base, root)?
         }
-        kata_submit_format(root.clone())?
-        kata_submit_refuse_ignored_intent(branch, root.clone())?
+        kata_submit_format(root)?
+        kata_submit_refuse_ignored_intent(branch, root)?
         if !task_epic.is_empty() {
             let epic_branch = "epic/$task_epic"
             base_args.push("--base-branch")
@@ -340,7 +340,7 @@ priv fn kata_submit_locked(
             base_args.push("lint")
             kata_submit_warn("Submitting $branch as a task of $epic_branch.")
         } else {
-            let parent = stack_parent_of(branch, root.clone()) ?? ""
+            let parent = stack_parent_of(branch, root) ?? ""
             if !parent.is_empty() {
                 base_args.push("--base-branch")
                 base_args.push(parent.clone())
@@ -356,7 +356,7 @@ priv fn kata_submit_locked(
         if repo_ok {
             let protect = match kata.runner.capture_lossy_utf8_with_status(
                 ["kiwari", "protect", "--status"],
-                kata_submit_opts(root.clone()),
+                kata_submit_opts(root),
             ) {
                 .Ok(out) => {
                     kata_submit_err_raw(out.stdout)
@@ -391,12 +391,12 @@ pub fn kata_submit_refuse_ignored_intent(
     let resubmit = "kata submit \"<intent>\""
     let head_run = kata_submit_require(
         ["git", "rev-parse", "HEAD"],
-        kata_submit_opts(dir.clone()),
+        kata_submit_opts(dir),
     )?
     let head = kata.common.strip_trailing_newlines(head_run.stdout)
     let run = match kata.runner.capture_lossy_utf8_with_status(
         ["no-mistakes", "axi", "status"],
-        kata_submit_opts(dir.clone()),
+        kata_submit_opts(dir),
     ) {
         .Ok(out) => out,
         .Err(_) => return,
@@ -427,13 +427,13 @@ pub fn kata_submit_report_behind(
     std.sys.Process,
     std.sys.Stdio,
 } {
-    let pushed = kata_submit_remote_tip(branch, dir.clone())
+    let pushed = kata_submit_remote_tip(branch, dir)
     if pushed.is_empty() {
         return
     }
     let ancestor = match kata.runner.capture_lossy_utf8_with_status(
         ["git", "merge-base", "--is-ancestor", pushed.clone(), "HEAD"],
-        kata_submit_opts(dir.clone()),
+        kata_submit_opts(dir),
     ) {
         .Ok(out) => kata_submit_ok(out),
         .Err(_) => false,
@@ -451,13 +451,13 @@ pub fn kata_catch_up(
     std.sys.Process,
     std.sys.Stdio,
 } fails { kata.common.Failure } {
-    let pushed = kata_submit_remote_tip(branch, dir.clone())
+    let pushed = kata_submit_remote_tip(branch, dir)
     if pushed.is_empty() {
         return
     }
     let first = match kata.runner.capture_lossy_utf8_with_status(
         ["git", "merge-base", "--is-ancestor", pushed.clone(), "HEAD"],
-        kata_submit_opts(dir.clone()),
+        kata_submit_opts(dir),
     ) {
         .Ok(out) => kata_submit_ok(out),
         .Err(_) => false,
@@ -467,11 +467,11 @@ pub fn kata_catch_up(
     }
     let _ = kata.runner.capture_lossy_utf8_with_status(
         ["no-mistakes", "axi", "sync"],
-        kata_submit_opts(dir.clone()),
+        kata_submit_opts(dir),
     )
     let second = match kata.runner.capture_lossy_utf8_with_status(
         ["git", "merge-base", "--is-ancestor", pushed.clone(), "HEAD"],
-        kata_submit_opts(dir.clone()),
+        kata_submit_opts(dir),
     ) {
         .Ok(out) => kata_submit_ok(out),
         .Err(_) => false,
@@ -481,19 +481,19 @@ pub fn kata_catch_up(
     }
     let fetch = kata_submit_run(
         ["git", "fetch", "-q", "origin", "refs/heads/$branch"],
-        kata_submit_opts(dir.clone()),
+        kata_submit_opts(dir),
     )?
     if !kata_submit_ok(fetch) {
         kata.common.fail_with_message("Could not fetch origin's $branch to bring in the commits No Mistakes pushed.")?
     }
     let rev_run = kata_submit_require(
         ["git", "rev-parse", "FETCH_HEAD"],
-        kata_submit_opts(dir.clone()),
+        kata_submit_opts(dir),
     )?
     let target = kata.common.strip_trailing_newlines(rev_run.stdout)
     let rebased = match kata.runner.capture_lossy_utf8_with_status(
         ["git", "rebase", "-q", target.clone()],
-        kata_submit_opts(dir.clone()),
+        kata_submit_opts(dir),
     ) {
         .Ok(out) => kata_submit_ok(out),
         .Err(e) => {
@@ -505,7 +505,7 @@ pub fn kata_catch_up(
         kata_submit_warn("Brought in the commits on origin's $branch and put yours on top of them.")
         return
     }
-    kata_submit_live_checked(["git", "rebase", "--abort"], kata_submit_opts(dir.clone()))
+    kata_submit_live_checked(["git", "rebase", "--abort"], kata_submit_opts(dir))
     kata.common.fail_with_message("Your commits conflict with ones on origin's $branch, such as No Mistakes' own fixes, so nothing was submitted and your branch is unchanged. Run git rebase $target, resolve the conflicts, then submit again.")?
 }
 
@@ -544,7 +544,7 @@ pub fn kata_submit_restack(
         }
         parent = requested.clone()
     } else {
-        parent = stack_parent_of(branch, dir.clone()) ?? ""
+        parent = stack_parent_of(branch, dir) ?? ""
     }
     if parent.is_empty() {
         return
@@ -558,7 +558,7 @@ pub fn kata_submit_restack(
     }
     let local_run = match kata.runner.capture_lossy_utf8_with_status(
         ["git", "rev-parse", "--verify", "--quiet", "refs/heads/$parent^{commit}"],
-        kata_submit_opts(dir.clone()),
+        kata_submit_opts(dir),
     ) {
         .Ok(out) => out,
         .Err(_) => return,
