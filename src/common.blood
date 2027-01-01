@@ -149,7 +149,7 @@ priv fn valid_repo_part(part: str) -> bool {
 /// The `owner/repository` from origin's GitHub URL.
 pub fn repo(dir: str = ".") -> str needs { std.sys.Process } fails { Failure } {
     let message = "Use an origin URL pointing to a repository on github.com."
-    let out = match kata.runner.capture([
+    let out = match kata.runner.capture_bytes([
         "git",
         "-C",
         dir.clone(),
@@ -163,7 +163,10 @@ pub fn repo(dir: str = ".") -> str needs { std.sys.Process } fails { Failure } {
     if !kata.runner.is_success(out.exit) || out.timed_out {
         fail Failure { message: message }
     }
-    let url = chomp(out.stdout)
+    let url = match chomped_text(out.stdout) {
+        .Some(url) => url,
+        .None => fail Failure { message: message },
+    }
     let path = if url.starts_with("https://github.com/") {
         url["https://github.com/".len()..url.len()].clone()
     } else if url.starts_with("git@github.com:") {
@@ -192,7 +195,7 @@ pub fn gh_pull(
     repo: str,
     number: str,
 ) -> Option<str> needs { std.sys.Process, std.sys.Stdio } {
-    let out = match kata.runner.capture([
+    let out = match kata.runner.capture_bytes([
         "gh",
         "api",
         "--hostname",
@@ -204,23 +207,25 @@ pub fn gh_pull(
     }
     if !kata.runner.is_success(out.exit) || out.timed_out {
         if !out.stderr.is_empty() {
-            std.sys.Stdio.write_err_bytes(std.bytes.of_str(out.stderr)) catch {
+            std.sys.Stdio.write_err_bytes(out.stderr.view_of()) catch {
                 std.sys.IoError { .. } => return .None,
             }
         }
         return .None
     }
-    let valid = match kata.runner.capture(
+    let valid = match kata.runner.capture_bytes(
         ["jq", "-e", "type == \"object\""],
         .{ stdin: .Some(out.stdout.clone()) },
     ) {
         .Ok(check) => kata.runner.is_success(check.exit) && !check.timed_out,
         .Err(_) => false,
     }
-    if valid {
-        .Some(chomp(out.stdout))
-    } else {
-        .None
+    if !valid {
+        return .None
+    }
+    match chomped_text(out.stdout) {
+        .Some(text) => .Some(text),
+        .None => .None,
     }
 }
 
@@ -517,7 +522,7 @@ pub fn commits_without_patch(
         .Ok(out) => out,
         .Err(_) => return .None,
     }
-    let present_list = match kata.runner.check([
+    let present_list = match kata.runner.check_bytes([
         "git",
         "-C",
         dir.clone(),
@@ -528,7 +533,7 @@ pub fn commits_without_patch(
         .Ok(out) => out,
         .Err(_) => return .None,
     }
-    let candidates = match kata.runner.check([
+    let candidates = match kata.runner.check_bytes([
         "git",
         "-C",
         dir.clone(),
@@ -547,8 +552,18 @@ pub fn commits_without_patch(
     if !merge_text.is_empty() {
         lines.push(merge_text)
     }
+    let present_bytes = std.bytes.Bytes.from_vec(present_list.stdout)
+    let present_text = match segment_text(present_bytes, 0, present_bytes.len()) {
+        .Some(text) => text,
+        .None => return .None,
+    }
+    let candidates_bytes = std.bytes.Bytes.from_vec(candidates.stdout)
+    let candidates_text = match segment_text(candidates_bytes, 0, candidates_bytes.len()) {
+        .Some(text) => text,
+        .None => return .None,
+    }
     let present: Map<str, u64> = Map.new()
-    for commit in present_list.stdout.lines() {
+    for commit in present_text.lines() {
         if commit.is_empty() {
             continue
         }
@@ -559,7 +574,7 @@ pub fn commits_without_patch(
         let count = present.lookup(key) ?? 0
         present.insert(move key, count + 1)
     }
-    for commit in candidates.stdout.lines() {
+    for commit in candidates_text.lines() {
         if commit.is_empty() {
             continue
         }
