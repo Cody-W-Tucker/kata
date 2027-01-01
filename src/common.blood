@@ -87,6 +87,15 @@ priv fn segment_equals(
     to >= from && to - from == text.len() && segment_starts_with(bytes, from, to, text)
 }
 
+priv fn chomped_text(move bytes: Vec<u8>) -> Option<str> {
+    let raw = std.bytes.Bytes.from_vec(move bytes)
+    let end = raw.len()
+    while end > 0 && raw.byte(end - 1) == 10 {
+        end -= 1
+    }
+    segment_text(raw, 0, end)
+}
+
 /// The primary checkout path.
 pub fn primary() -> str needs { std.sys.Process } fails { Failure } {
     let message = "Run this inside a Git working copy."
@@ -263,7 +272,7 @@ pub fn worktree_of(
 /// Origin's default branch name.
 pub fn default_branch() -> str needs { std.sys.Process } fails { Failure } {
     let message = "origin has no default branch. Push the initial project before starting work."
-    let out = match kata.runner.capture(["git", "ls-remote", "--symref", "origin", "HEAD"]) {
+    let out = match kata.runner.capture_bytes(["git", "ls-remote", "--symref", "origin", "HEAD"]) {
         .Ok(out) => out,
         .Err(e) => fail Failure { message: kata.runner.describe(e) },
     }
@@ -271,9 +280,17 @@ pub fn default_branch() -> str needs { std.sys.Process } fails { Failure } {
         if out.stderr.is_empty() {
             fail Failure { message: message }
         }
-        fail Failure { message: chomp(out.stderr) }
+        match chomped_text(out.stderr.clone()) {
+            .Some(detail) => fail Failure { message: detail },
+            .None => fail Failure { message: message },
+        }
     }
-    let lines = out.stdout.lines()
+    let stdout_bytes = std.bytes.Bytes.from_vec(out.stdout)
+    let text = match segment_text(stdout_bytes, 0, stdout_bytes.len()) {
+        .Some(text) => text,
+        .None => fail Failure { message: message },
+    }
+    let lines = text.lines()
     if lines.len() < 2 {
         fail Failure { message: message }
     }
@@ -488,7 +505,7 @@ pub fn commits_without_patch(
     if upstream == tip {
         return .Some("")
     }
-    let merges = match kata.runner.check([
+    let merges = match kata.runner.check_bytes([
         "git",
         "-C",
         dir.clone(),
@@ -523,7 +540,10 @@ pub fn commits_without_patch(
         .Err(_) => return .None,
     }
     let lines: Vec<str> = []
-    let merge_text = chomp(merges.stdout)
+    let merge_text = match chomped_text(merges.stdout) {
+        .Some(text) => text,
+        .None => return .None,
+    }
     if !merge_text.is_empty() {
         lines.push(merge_text)
     }
@@ -551,7 +571,7 @@ pub fn commits_without_patch(
         if count > 0 {
             present.insert(move key, count - 1)
         } else {
-            let shown = match kata.runner.check([
+            let shown = match kata.runner.check_bytes([
                 "git",
                 "-C",
                 dir.clone(),
@@ -563,7 +583,10 @@ pub fn commits_without_patch(
                 .Ok(out) => out,
                 .Err(_) => return .None,
             }
-            lines.push(chomp(shown.stdout))
+            match chomped_text(shown.stdout) {
+                .Some(text) => lines.push(text),
+                .None => return .None,
+            }
         }
     }
     .Some(std.text.join(lines, "\n"))
