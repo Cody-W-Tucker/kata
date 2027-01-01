@@ -27,7 +27,7 @@ flowchart TD
     restack --> order
     prs --> truth
     truth --> protect
-    protect --> landall
+    protect -->|"only when every head passes; a skipped Verify blocks landall"| landall
     prs -.-> g1
     g1 -.-> verify
     g1 -.-> protect

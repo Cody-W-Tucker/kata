@@ -15,7 +15,7 @@ flowchart TD
     pipeline["No Mistakes reviews and checks each submitted change"]
     kiwari["Kiwari supplies the lint, docs and gate checks"]
     github["GitHub holds the pull requests and the merged result"]
-    land["Checked heads land together where a stack requires it"]
+    land["Reviewed heads land together where a stack requires it"]
     checks["Kata itself is built and checked in Nix and Blood"]
 
     person --> agent
