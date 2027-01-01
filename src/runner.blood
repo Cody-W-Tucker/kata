@@ -82,6 +82,8 @@ pub fn capture(
                     e => {
                         if e.kind is .BrokenPipe {
                             chunk + 1
+                        } else if e.kind is .WouldBlock || std.sys.IoKind.is_interrupted(e.kind) {
+                            0
                         } else {
                             child.abort()
                             return .Err(.Stdin { argv: clone_argv(argv), cause: e })
@@ -102,7 +104,7 @@ pub fn capture(
             if !stdout_eof {
                 let got = child.read_stdout_within(mut stdout_buf, 5_000_000) catch {
                     e => {
-                        if e.kind is .TimedOut || std.sys.IoKind.is_interrupted(e.kind) {
+                        if e.kind is .TimedOut || e.kind is .WouldBlock || std.sys.IoKind.is_interrupted(e.kind) {
                             1
                         } else {
                             child.abort()
@@ -117,7 +119,7 @@ pub fn capture(
             if !stderr_eof {
                 let got = child.read_stderr_within(mut stderr_buf, 5_000_000) catch {
                     e => {
-                        if e.kind is .TimedOut || std.sys.IoKind.is_interrupted(e.kind) {
+                        if e.kind is .TimedOut || e.kind is .WouldBlock || std.sys.IoKind.is_interrupted(e.kind) {
                             1
                         } else {
                             child.abort()
