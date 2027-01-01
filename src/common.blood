@@ -138,10 +138,12 @@ priv fn valid_repo_part(part: str) -> bool {
 }
 
 /// The `owner/repository` from origin's GitHub URL.
-pub fn repo() -> str needs { std.sys.Process } fails { Failure } {
+pub fn repo(dir: str = ".") -> str needs { std.sys.Process } fails { Failure } {
     let message = "Use an origin URL pointing to a repository on github.com."
     let out = match kata.runner.capture([
         "git",
+        "-C",
+        dir.clone(),
         "remote",
         "get-url",
         "origin",
@@ -225,6 +227,7 @@ pub fn worktree_of(
         "worktree",
         "list",
         "--porcelain",
+        "-z",
     ]) {
         .Ok(out) => out,
         .Err(e) => fail Failure { message: kata.runner.describe(e) },
@@ -237,7 +240,7 @@ pub fn worktree_of(
     let at = 0
     while at <= bytes.len() {
         let line_end = at
-        while line_end < bytes.len() && bytes.byte(line_end) != 10 {
+        while line_end < bytes.len() && bytes.byte(line_end) != 0 {
             line_end += 1
         }
         if segment_starts_with(bytes, at, line_end, "worktree ") {
@@ -302,7 +305,7 @@ pub fn worktree_lock(
         .Ok(out) => {
             let bytes = std.bytes.Bytes.from_vec(out.stdout)
             let end = bytes.len()
-            while end > 0 && bytes.byte(end - 1) == 10 {
+            if end > 0 && bytes.byte(end - 1) == 10 {
                 end -= 1
             }
             match segment_text(bytes, 0, end) {
@@ -352,16 +355,33 @@ pub fn worktree_unlock(move fd: std.os.Fd) needs { std.sys.Fs } {
 }
 
 /// Fail when a Git rebase is in progress.
-pub fn rebase_guard() needs { std.sys.Process, std.sys.Fs } fails { Failure } {
+pub fn rebase_guard(dir: str = ".") needs { std.sys.Process, std.sys.Fs } fails { Failure } {
     for state in ["rebase-merge", "rebase-apply"] {
-        let state_path = match kata.runner.check([
+        let out = match kata.runner.check_bytes([
             "git",
+            "-C",
+            dir.clone(),
             "rev-parse",
             "--git-path",
             state.clone(),
         ]) {
-            .Ok(out) => chomp(out.stdout),
+            .Ok(out) => out,
             .Err(e) => fail Failure { message: kata.runner.describe(e) },
+        }
+        let bytes = std.bytes.Bytes.from_vec(out.stdout)
+        let end = bytes.len()
+        if end > 0 && bytes.byte(end - 1) == 10 {
+            end -= 1
+        }
+        let state_path = match segment_text(bytes, 0, end) {
+            .Some(path) => {
+                if path.starts_with("/") {
+                    path
+                } else {
+                    "$dir/$path"
+                }
+            },
+            .None => fail Failure { message: "Could not read the worktree at $dir." },
         }
         let is_dir = try {
             let stat = std.sys.Fs.stat(state_path)?

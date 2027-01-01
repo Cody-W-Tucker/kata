@@ -77,7 +77,7 @@ priv fn run_piped(
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
             e => return .Err(.Spawn { argv: clone_argv(argv), cause: e }),
         }
-        let chunk: u64 = 8192
+        let chunk: u64 = 65536
         let sent: u64 = 0
         let stdin_done = input.len() == 0
         if stdin_done {
@@ -87,7 +87,9 @@ priv fn run_piped(
         let stderr_buf = std.bytes.Bytes.new()
         let stdout_eof = false
         let stderr_eof = false
+        let no_data: u64 = 999_999_999
         while !stdout_eof || !stderr_eof {
+            let progress = false
             if !stdin_done {
                 let end = if sent + chunk > input.len() { input.len() } else { sent + chunk }
                 let written = child.write_some(input.view_range(sent, end)) catch {
@@ -105,7 +107,11 @@ priv fn run_piped(
                 if written == chunk + 1 {
                     stdin_done = true
                     child.close_stdin()
+                    progress = true
                 } else {
+                    if written > 0 {
+                        progress = true
+                    }
                     sent += written
                     if sent >= input.len() {
                         stdin_done = true
@@ -114,10 +120,11 @@ priv fn run_piped(
                 }
             }
             if !stdout_eof {
-                let got = child.read_stdout_within(mut stdout_buf, 5_000_000) catch {
+                let wait_ns = if progress { 0 } else { 1_000_000 }
+                let got = child.read_stdout_within(mut stdout_buf, wait_ns) catch {
                     e => {
                         if e.kind is .TimedOut || e.kind is .WouldBlock || std.sys.IoKind.is_interrupted(e.kind) {
-                            1
+                            no_data
                         } else {
                             child.abort()
                             return .Err(.Spawn { argv: clone_argv(argv), cause: e })
@@ -126,13 +133,23 @@ priv fn run_piped(
                 }
                 if got == 0 {
                     stdout_eof = true
+                } else if got != no_data {
+                    progress = true
+                    if stdout_buf.len() > std.sys.MAX_CAPTURE_BYTES {
+                        child.abort()
+                        return .Err(.Spawn {
+                            argv: clone_argv(argv),
+                            cause: std.sys.io(.Other { code: 0 }, argv[0].clone()),
+                        })
+                    }
                 }
             }
             if !stderr_eof {
-                let got = child.read_stderr_within(mut stderr_buf, 5_000_000) catch {
+                let wait_ns = if progress { 0 } else { 1_000_000 }
+                let got = child.read_stderr_within(mut stderr_buf, wait_ns) catch {
                     e => {
                         if e.kind is .TimedOut || e.kind is .WouldBlock || std.sys.IoKind.is_interrupted(e.kind) {
-                            1
+                            no_data
                         } else {
                             child.abort()
                             return .Err(.Spawn { argv: clone_argv(argv), cause: e })
@@ -141,6 +158,15 @@ priv fn run_piped(
                 }
                 if got == 0 {
                     stderr_eof = true
+                } else if got != no_data {
+                    progress = true
+                    if stderr_buf.len() > std.sys.MAX_CAPTURE_BYTES {
+                        child.abort()
+                        return .Err(.Spawn {
+                            argv: clone_argv(argv),
+                            cause: std.sys.io(.Other { code: 0 }, argv[0].clone()),
+                        })
+                    }
                 }
             }
         }
