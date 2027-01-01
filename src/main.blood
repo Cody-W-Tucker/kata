@@ -73,28 +73,8 @@ priv fn guide(args: [str]) -> u8 needs {
     }
 }
 
-priv fn delegate(
-    command: str,
-    rest: [str],
-) -> u8 needs { std.sys.Env, std.sys.Process } fails { kata.common.Failure } {
-    let bash = match std.sys.Env.var("KATA_LEGACY_BASH") {
-        .Some(path) => path,
-        .None => fail kata.common.Failure {
-            message: "KATA_LEGACY_BASH is not set, so the legacy command cannot run.",
-        },
-    }
-    let argv: Vec<str> = [bash, command.clone()]
-    for arg in rest {
-        argv.push(arg.clone())
-    }
-    let exit = match kata.runner.inherit(argv.view_of()) {
-        .Ok(exit) => exit,
-        .Err(e) => fail kata.common.Failure { message: kata.runner.describe(e) },
-    }
-    kata.runner.exit_code(exit)
-}
-
 priv fn dispatch(args: [str]) -> u8 needs {
+    std.sys.Clock,
     std.sys.Env,
     std.sys.Fs,
     std.sys.Process,
@@ -120,7 +100,15 @@ priv fn dispatch(args: [str]) -> u8 needs {
                 out("${kata.common.usage(command)}\n")?
                 0
             } else {
-                delegate(command, rest)?
+                match command {
+                    "start" => kata_start(rest)?,
+                    "stack" => stack(rest)?,
+                    "epic" => epic(rest)?,
+                    "submit" => kata_submit(rest)?,
+                    "status" => status(rest)?,
+                    "land" => kata_land(rest)?,
+                    _ => kata_remove(rest)?,
+                }
             }
         },
         "help" | "--help" | "-h" => {
@@ -136,6 +124,7 @@ priv fn dispatch(args: [str]) -> u8 needs {
 
 /// Run the kata command line.
 pub fn main() -> u8 needs {
+    std.sys.Clock,
     std.sys.Env,
     std.sys.Fs,
     std.sys.Process,

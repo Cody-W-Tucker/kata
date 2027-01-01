@@ -1,0 +1,1254 @@
+namespace kata
+
+@derive(std.Json)
+struct StatusRepo {
+    full_name: Option<str>,
+    default_branch: Option<str>,
+}
+
+@derive(std.Json)
+struct StatusBase {
+    ref: Option<str>,
+    repo: Option<StatusRepo>,
+}
+
+@derive(std.Json)
+struct StatusHead {
+    ref: Option<str>,
+    sha: Option<str>,
+    repo: Option<StatusRepo>,
+}
+
+@derive(std.Json)
+struct StatusPull {
+    number: Option<u64>,
+    state: Option<str>,
+    draft: Option<bool>,
+    merged: Option<bool>,
+    head: Option<StatusHead>,
+    base: Option<StatusBase>,
+}
+
+@derive(std.Json)
+struct StatusCheck {
+    conclusion: Option<str>,
+    state: Option<str>,
+    status: Option<str>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+struct OpenPr {
+    number: Option<u64>,
+    is_draft: Option<bool>,
+    is_cross_repository: Option<bool>,
+    head_ref_name: Option<str>,
+    head_ref_oid: Option<str>,
+    status_check_rollup: Option<Vec<StatusCheck>>,
+    merge_state_status: Option<str>,
+}
+
+@derive(std.Json)
+struct WtForge {
+    host: Option<str>,
+    owner: Option<str>,
+    name: Option<str>,
+}
+
+@derive(std.Json)
+struct WtRepo {
+    forge: Option<WtForge>,
+}
+
+@derive(std.Json)
+struct WtHead {
+    sha: Option<str>,
+    short_sha: Option<str>,
+}
+
+@derive(std.Json)
+struct WtDisplay {
+    state: Option<str>,
+}
+
+@derive(std.Json, Copy)
+struct WtChanges {
+    conflicted: Option<bool>,
+    staged: Option<bool>,
+    modified: Option<bool>,
+    untracked: Option<bool>,
+    renamed: Option<bool>,
+    deleted: Option<bool>,
+}
+
+@derive(std.Json)
+struct WtWorktree {
+    path: Option<str>,
+    main: Option<bool>,
+    prunable: Option<bool>,
+    changes: Option<WtChanges>,
+}
+
+@derive(std.Json)
+struct WtItem {
+    branch: Option<str>,
+    head: Option<WtHead>,
+    display: Option<WtDisplay>,
+    worktree: Option<WtWorktree>,
+}
+
+@derive(std.Json)
+struct WtList {
+    schema: Option<u64>,
+    repo: Option<WtRepo>,
+    items: Option<Vec<WtItem>>,
+}
+
+struct ConfigData {
+    map: Map<str, str>,
+    pairs: Vec<(str, str)>,
+}
+
+priv fn status_opt_text(value: Option<str>) -> str {
+    match value {
+        .Some(text) => text.clone(),
+        .None => "null",
+    }
+}
+
+priv fn status_opt_or(value: Option<str>, fallback: str) -> str {
+    match value {
+        .Some(text) => text.clone(),
+        .None => fallback.clone(),
+    }
+}
+
+priv fn status_opt_clone(value: Option<str>) -> Option<str> {
+    match value {
+        .Some(text) => .Some(text.clone()),
+        .None => .None,
+    }
+}
+
+priv fn status_pr_number(pr: StatusPull) -> Option<u64> {
+    pr.number
+}
+
+priv fn status_pr_state(pr: StatusPull) -> Option<str> {
+    status_opt_clone(pr.state)
+}
+
+priv fn status_pr_draft(pr: StatusPull) -> bool {
+    pr.draft ?? false
+}
+
+priv fn status_pr_merged(pr: StatusPull) -> bool {
+    pr.merged ?? false
+}
+
+priv fn status_pr_head_sha(pr: StatusPull) -> Option<str> {
+    match pr.head {
+        .Some(head) => status_opt_clone(head.sha),
+        .None => .None,
+    }
+}
+
+priv fn status_pr_head_ref(pr: StatusPull) -> Option<str> {
+    match pr.head {
+        .Some(head) => status_opt_clone(head.ref),
+        .None => .None,
+    }
+}
+
+priv fn status_pr_head_repo_name(pr: StatusPull) -> Option<str> {
+    match pr.head {
+        .Some(head) => match head.repo {
+            .Some(repo) => status_opt_clone(repo.full_name),
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn status_pr_base_ref(pr: StatusPull) -> Option<str> {
+    match pr.base {
+        .Some(base) => status_opt_clone(base.ref),
+        .None => .None,
+    }
+}
+
+priv fn status_pr_default_branch(pr: StatusPull) -> Option<str> {
+    match pr.base {
+        .Some(base) => match base.repo {
+            .Some(repo) => status_opt_clone(repo.default_branch),
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn status_same_ignoring_case(a: str, b: str) -> bool {
+    std.text.ascii_lower_str(a) == std.text.ascii_lower_str(b)
+}
+
+priv fn status_number_arg(text: str) -> bool {
+    if text.is_empty() {
+        return true
+    }
+    let first = text.byte(0)
+    if first < 49 || first > 57 {
+        return false
+    }
+    for i in 1..text.len() {
+        let b = text.byte(i)
+        if b < 48 || b > 57 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn status_repo_owner(repo: str) -> str {
+    let found: Option<u64> = try std.text.find(repo, "/")
+    match found {
+        .Some(at) => repo[0..at].clone(),
+        .None => repo.clone(),
+    }
+}
+
+priv fn status_valid_github_repo(repo: str) -> bool {
+    let parts = repo.split("/")
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
+        return false
+    }
+    for part in parts {
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            let allowed = (b >= 48 && b <= 57) ||
+                (b >= 65 && b <= 90) ||
+                (b >= 97 && b <= 122) ||
+                b == 95 ||
+                b == 46 ||
+                b == 45
+            if !allowed {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn status_owner_char(b: u8) -> bool {
+    (b >= 48 && b <= 57) ||
+        (b >= 65 && b <= 90) ||
+        (b >= 97 && b <= 122) ||
+        b == 95 ||
+        b == 46 ||
+        b == 64 ||
+        b == 45
+}
+
+priv fn status_valid_wt_schema(value: std.json.Value) -> bool {
+    if !value.is_object() {
+        return false
+    }
+    let schema_ok = match value.get_view("schema") {
+        .Some(schema) => match schema.as_u64() {
+            .Some(number) => number == 2,
+            .None => false,
+        },
+        .None => false,
+    }
+    if !schema_ok {
+        return false
+    }
+    match value.get_view("repo") {
+        .None => true,
+        .Some(repo) => {
+            if repo.is_null() {
+                return true
+            }
+            if !repo.is_object() {
+                return false
+            }
+            match repo.get_view("forge") {
+                .None => true,
+                .Some(forge) => forge.is_null() || forge.is_object(),
+            }
+        },
+    }
+}
+
+priv fn status_parse_config(
+    text: str,
+    suffix: str,
+    owner_value: bool,
+) -> Option<ConfigData> {
+    let map: Map<str, str> = Map.new()
+    let pairs: Vec<(str, str)> = []
+    let full_suffix = ".$suffix"
+    for line in text.lines() {
+        if line.is_empty() {
+            continue
+        }
+        let found: Option<u64> = try std.text.find(line, " ")
+        let space = match found {
+            .Some(at) => at,
+            .None => return .None,
+        }
+        let key_part = line[0..space]
+        let value = line[space + 1..line.len()]
+        if !key_part.starts_with("branch.") || !key_part.ends_with(full_suffix) {
+            return .None
+        }
+        if key_part.len() <= 7 + full_suffix.len() - 1 {
+            return .None
+        }
+        let key_end = key_part.len() - full_suffix.len()
+        let branch = key_part[7..key_end]
+        if branch.is_empty() || value.is_empty() {
+            return .None
+        }
+        if owner_value {
+            for i in 0..value.len() {
+                if !status_owner_char(value.byte(i)) {
+                    return .None
+                }
+            }
+        }
+        let branch_owned = branch.clone()
+        let value_owned = value.clone()
+        map.insert(branch_owned.clone(), value_owned.clone())
+        pairs.push((branch_owned, value_owned))
+    }
+    .Some(ConfigData { map: map, pairs: pairs })
+}
+
+priv fn status_children(pairs: Vec<(str, str)>, branch: str) -> Vec<str> {
+    let children: Vec<str> = []
+    for pair in pairs {
+        if pair.1 == branch {
+            children.push(pair.0.clone())
+        }
+    }
+    children
+}
+
+priv fn status_repo_column(repo: Option<WtRepo>, items: Vec<WtItem>) -> str {
+    let fallback = "?"
+    for item in items {
+        match item.worktree {
+            .Some(worktree) => {
+                if worktree.main ?? false {
+                    match worktree.path {
+                        .Some(path) => {
+                            fallback = path.clone()
+                        },
+                        .None => {},
+                    }
+                    break
+                }
+            },
+            .None => {},
+        }
+    }
+    match repo {
+        .Some(repo_value) => match repo_value.forge {
+            .Some(forge) => {
+                let owner = status_opt_clone(forge.owner)
+                let name = status_opt_clone(forge.name)
+                match (owner, name) {
+                    (.Some(owner_name), .Some(repo_name)) => "$owner_name/$repo_name",
+                    (_, .Some(repo_name)) => repo_name,
+                    _ => fallback,
+                }
+            },
+            .None => fallback,
+        },
+        .None => fallback,
+    }
+}
+
+priv fn status_github_repo(repo: Option<WtRepo>) -> str {
+    match repo {
+        .Some(repo_value) => match repo_value.forge {
+            .Some(forge) => {
+                let host = status_opt_clone(forge.host)
+                if host == .Some("github.com") {
+                    let owner = status_opt_text(forge.owner)
+                    let name = status_opt_text(forge.name)
+                    "$owner/$name"
+                } else {
+                    ""
+                }
+            },
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+priv fn status_changes_dirty(changes: WtChanges) -> bool {
+    (changes.staged ?? false) ||
+        (changes.modified ?? false) ||
+        (changes.untracked ?? false) ||
+        (changes.renamed ?? false) ||
+        (changes.deleted ?? false)
+}
+
+priv fn status_check_token(check: StatusCheck) -> Option<str> {
+    match status_opt_clone(check.conclusion) {
+        .Some(conclusion) => {
+            if !conclusion.is_empty() {
+                return .Some(conclusion)
+            }
+        },
+        .None => {},
+    }
+    match status_opt_clone(check.state) {
+        .Some(state) => return .Some(state),
+        .None => {},
+    }
+    status_opt_clone(check.status)
+}
+
+priv fn status_check_summary(checks: Vec<StatusCheck>) -> str {
+    if checks.len() == 0 {
+        return "none"
+    }
+    let total: u64 = 0
+    let ok: u64 = 0
+    let pending: u64 = 0
+    for check in checks {
+        total += 1
+        let token = status_check_token(check)
+        match token {
+            .Some(value) => {
+                if value == "SUCCESS" || value == "SKIPPED" || value == "NEUTRAL" {
+                    ok += 1
+                } else if value == "PENDING" ||
+                    value == "IN_PROGRESS" ||
+                    value == "QUEUED" ||
+                    value == "WAITING" ||
+                    value == "REQUESTED" ||
+                    value == "EXPECTED" {
+                    pending += 1
+                }
+            },
+            .None => {},
+        }
+    }
+    "$ok/$total ok, $pending pending, ${total - ok - pending} failed/other"
+}
+
+priv fn status_pr_checks_cell(pr: OpenPr, tree_sha: Option<str>) -> str {
+    let rollup = s_clone_checks(pr.status_check_rollup)
+    let summary = match rollup {
+        .Some(checks) => status_check_summary(checks),
+        .None => "none",
+    }
+    let remote_same = status_opt_clone(pr.head_ref_oid) == tree_sha
+    if remote_same {
+        summary
+    } else {
+        summary.push(" (remote head)")
+        summary
+    }
+}
+
+priv fn s_clone_checks(value: Option<Vec<StatusCheck>>) -> Option<Vec<StatusCheck>> {
+    match value {
+        .Some(checks) => {
+            let copy: Vec<StatusCheck> = []
+            for check in checks {
+                copy.push(StatusCheck {
+                    conclusion: status_opt_clone(check.conclusion),
+                    state: status_opt_clone(check.state),
+                    status: status_opt_clone(check.status),
+                })
+            }
+            .Some(copy)
+        },
+        .None => .None,
+    }
+}
+
+priv fn status_pr_matches(pr: OpenPr, branch: Option<str>) -> bool {
+    pr.is_cross_repository == .Some(false) && status_opt_clone(pr.head_ref_name) == branch
+}
+
+priv fn status_pr_find(prs: Option<Vec<OpenPr>>, branch: Option<str>) -> Option<u64> {
+    match prs {
+        .Some(values) => {
+            let index: u64 = 0
+            for pr in values {
+                if status_pr_matches(pr, branch) {
+                    return .Some(index)
+                }
+                index += 1
+            }
+            .None
+        },
+        .None => .None,
+    }
+}
+
+priv fn status_pr_cell(
+    prs: Option<Vec<OpenPr>>,
+    index: Option<u64>,
+    attempted: bool,
+    prs_len: u64,
+    branch: Option<str>,
+) -> str {
+    match index {
+        .Some(at) => {
+            match prs {
+                .Some(values) => match values.get_view(at) {
+                    .Some(pr) => {
+                        let number = match pr.number {
+                            .Some(value) => "$value",
+                            .None => "null",
+                        }
+                        let status = if pr.is_draft ?? false {
+                            "draft"
+                        } else {
+                            status_opt_text(pr.merge_state_status)
+                        }
+                        "#$number $status"
+                    },
+                    .None => "-",
+                },
+                .None => "-",
+            }
+        },
+        .None => {
+            if !attempted {
+                "-"
+            } else {
+                let is_null = prs is .None
+                if is_null || prs_len == 100 {
+                    "unknown"
+                } else {
+                    "-"
+                }
+            }
+        },
+    }
+}
+
+priv fn status_pr_checks_for(
+    prs: Option<Vec<OpenPr>>,
+    index: Option<u64>,
+    tree_sha: Option<str>,
+) -> str {
+    match index {
+        .Some(at) => match prs {
+            .Some(values) => match values.get_view(at) {
+                .Some(pr) => status_pr_checks_cell(pr, tree_sha),
+                .None => "-",
+            },
+            .None => "-",
+        },
+        .None => "-",
+    }
+}
+
+pub fn status(
+    args: [str],
+) -> u8 needs {
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kata.common.Failure } {
+    if args.len() > 0 && args[0] == "--all" {
+        let dirs: Vec<str> = []
+        if args.len() > 1 {
+            for i in 1..args.len() {
+                dirs.push(args[i].clone())
+            }
+        } else {
+            dirs.push(".")
+        }
+        return status_all(dirs)?
+    }
+    if args.len() > 1 {
+        kata.common.error(kata.common.usage("status"))?
+    }
+    let arg = if args.len() == 1 { args[0] } else { "" }
+    if !status_number_arg(arg) {
+        kata.common.error(kata.common.usage("status"))?
+    }
+    let repo = kata.common.repo()?
+    let number = ""
+    let branch = ""
+    if !arg.is_empty() {
+        number = arg.clone()
+    } else {
+        let branch_out = match kata.runner.capture(["git", "symbolic-ref", "--short", "--quiet", "HEAD"]) {
+            .Ok(out) => out,
+            .Err(_) => fail kata.common.Failure { message: kata.common.usage("status") },
+        }
+        if !kata.runner.is_success(branch_out.exit) || branch_out.timed_out {
+            kata.common.error(kata.common.usage("status"))?
+        }
+        branch = kata.common.chomp(branch_out.stdout)
+        let owner = status_repo_owner(repo)
+        let gh_out = match kata.runner.capture([
+            "gh",
+            "api",
+            "--hostname",
+            "github.com",
+            "repos/$repo/pulls?state=open&head=$owner:$branch",
+            "--jq",
+            ".[0].number // empty",
+        ]) {
+            .Ok(out) => out,
+            .Err(e) => fail kata.common.Failure { message: kata.runner.describe(e) },
+        }
+        if !kata.runner.is_success(gh_out.exit) || gh_out.timed_out {
+            if !gh_out.stderr.is_empty() {
+                epic_emit_err(gh_out.stderr)?
+            }
+            kata.common.error("Could not read the open pull request for $branch from GitHub.")?
+        }
+        number = kata.common.chomp(gh_out.stdout)
+        if number.is_empty() {
+            epic_refuse_sprint(branch)?
+            let printed_epic = ""
+            let task_epic_opt: Option<str> = epic_of(branch)
+            match task_epic_opt {
+                .Some(value) => printed_epic = value,
+                .None => {},
+            }
+            if printed_epic.is_empty() && branch.starts_with("epic/") {
+                printed_epic = branch[5..branch.len()].clone()
+            }
+            if !printed_epic.is_empty() {
+                kata_epic_print_status(printed_epic)?
+            }
+            if branch.starts_with("epic/") {
+                let epic = branch[5..branch.len()].clone()
+                kata.common.error(
+                    "No open PR for $branch yet; submit it with kata epic submit $epic.",
+                )?
+            }
+            kata.common.error("No open PR for $branch yet; submit it with kata submit.")?
+        }
+    }
+    let pr_out = match kata.runner.capture([
+        "gh",
+        "api",
+        "--hostname",
+        "github.com",
+        "repos/$repo/pulls/$number",
+    ]) {
+        .Ok(out) => out,
+        .Err(e) => fail kata.common.Failure { message: kata.runner.describe(e) },
+    }
+    if !kata.runner.is_success(pr_out.exit) || pr_out.timed_out {
+        if !pr_out.stderr.is_empty() {
+            epic_emit_err(pr_out.stderr)?
+        }
+        kata.common.error("Could not read PR #$number from GitHub.")?
+    }
+    let decoded: Option<StatusPull> = try std.json.decode<StatusPull>(pr_out.stdout)
+    let pr = match decoded {
+        .Some(value) => value,
+        .None => fail kata.common.Failure { message: "Could not read PR #$number from GitHub." },
+    }
+    let sha = match status_pr_head_sha(pr) {
+        .Some(value) => value,
+        .None => fail kata.common.Failure { message: "Could not read PR #$number from GitHub." },
+    }
+    let ref = match status_pr_head_ref(pr) {
+        .Some(value) => value,
+        .None => fail kata.common.Failure { message: "Could not read PR #$number from GitHub." },
+    }
+    epic_refuse_sprint(ref)?
+    epic_refuse_sprint(status_opt_or(status_pr_base_ref(pr), ""))?
+    let epic_ref = ref.starts_with("epic/")
+    let task_epic_opt: Option<str> = epic_of(ref)
+    let task_epic = match task_epic_opt {
+        .Some(value) => value,
+        .None => "",
+    }
+    if !task_epic.is_empty() {
+        kata_epic_print_status(task_epic)?
+    } else if epic_ref {
+        kata_epic_print_status(ref[5..ref.len()].clone())?
+    }
+    let state = status_pr_state(pr)
+    let status_label = if status_pr_merged(pr) {
+        "merged"
+    } else if state != .Some("open") {
+        status_opt_text(state)
+    } else if status_pr_draft(pr) {
+        "draft"
+    } else {
+        "open"
+    }
+    epic_emit("PR:    https://github.com/$repo/pull/$number ($status_label)\n")?
+    epic_emit("Head:  $sha\n")?
+    stack_print_status(ref)?
+    let tip: Option<str> = match kata.runner.capture([
+        "git",
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "refs/heads/$ref^{commit}",
+    ]) {
+        .Ok(out) => if kata.runner.is_success(out.exit) && !out.timed_out {
+            .Some(kata.common.chomp(out.stdout))
+        } else {
+            .None
+        },
+        .Err(_) => .None,
+    }
+    if tip is .Some(tip_sha) {
+        let tip_value = match tip {
+            .Some(value) => value,
+            .None => "",
+        }
+        let has_commit = match kata.runner.capture(
+            ["git", "cat-file", "-e", "$sha^{commit}"],
+        ) {
+            .Ok(out) => kata.runner.is_success(out.exit) && !out.timed_out,
+            .Err(_) => false,
+        }
+        let fetched = has_commit
+        if !fetched {
+            fetched = match kata.runner.capture(
+                ["git", "fetch", "-q", "origin", "refs/pull/$number/head"],
+            ) {
+                .Ok(out) => kata.runner.is_success(out.exit) && !out.timed_out,
+                .Err(_) => false,
+            }
+        }
+        if !fetched {
+            epic_emit("Could not fetch the head to compare it with the local $ref.\n")?
+        } else {
+            let missing_out = match kata.runner.capture(
+                ["git", "log", "--format=  %h %s", "$tip_value..$sha"],
+            ) {
+                .Ok(out) => out,
+                .Err(_) => fail kata.common.Failure { message: "Could not compare the PR with $ref." },
+            }
+            let missing = kata.common.chomp(missing_out.stdout)
+            if !missing.is_empty() {
+                epic_emit(
+                    "On the PR but not in the local $ref; read them before merging. kata submit brings them in under any new commits:\n$missing\n",
+                )?
+            }
+            let local_only_out = match kata.runner.capture(
+                ["git", "log", "--format=  %h %s", "$sha..$tip_value"],
+            ) {
+                .Ok(out) => out,
+                .Err(_) => fail kata.common.Failure { message: "Could not compare the PR with $ref." },
+            }
+            let local_only = kata.common.chomp(local_only_out.stdout)
+            if !local_only.is_empty() {
+                epic_emit(
+                    "In the local $ref but not on the PR; submit them before merging:\n$local_only\n",
+                )?
+            }
+        }
+    }
+    if !task_epic.is_empty() {
+        let same_repo = match status_pr_head_repo_name(pr) {
+            .Some(name) => status_same_ignoring_case(name, repo),
+            .None => false,
+        }
+        if !same_repo {
+            epic_emit("Not ready to land: a task PR must come from this repository.\n")?
+        } else if status_pr_base_ref(pr) == .Some("epic/$task_epic") {
+            let open_ready = state == .Some("open") && !status_pr_draft(pr)
+            if open_ready {
+                let encoded = epic_uri_encode(ref)?
+                let child_out = match kata.runner.capture([
+                    "gh",
+                    "api",
+                    "--hostname",
+                    "github.com",
+                    "repos/$repo/pulls?state=open&base=$encoded&per_page=100",
+                    "--jq",
+                    ".[0].number // empty",
+                ]) {
+                    .Ok(out) => out,
+                    .Err(e) => fail kata.common.Failure { message: kata.runner.describe(e) },
+                }
+                if !kata.runner.is_success(child_out.exit) || child_out.timed_out {
+                    if !child_out.stderr.is_empty() {
+                        epic_emit_err(child_out.stderr)?
+                    }
+                    kata.common.error("Could not read pull requests targeting $ref from GitHub.")?
+                }
+                let child_pr = kata.common.chomp(child_out.stdout)
+                let child_layers = stack_children(ref)
+                if !child_pr.is_empty() || child_layers.len() > 0 {
+                    epic_emit("Not ready to land: PRs targeting $ref are still open.\n")?
+                } else {
+                    epic_emit(
+                        "When the PR gate has passed on this head (no person needed): kata land $number $sha\n",
+                    )?
+                }
+            } else {
+                epic_emit(
+                    "Not ready to land: the PR must be open and ready for review.\n",
+                )?
+            }
+        } else {
+            epic_emit(
+                "Not ready to land: the PR must be aimed at its recorded integration branch epic/$task_epic.\n",
+            )?
+        }
+        return 0
+    }
+    let encoded = epic_uri_encode(ref)?
+    let child_out = match kata.runner.capture([
+        "gh",
+        "api",
+        "--hostname",
+        "github.com",
+        "repos/$repo/pulls?state=open&base=$encoded&per_page=100",
+        "--jq",
+        ".[0].number // empty",
+    ]) {
+        .Ok(out) => out,
+        .Err(e) => fail kata.common.Failure { message: kata.runner.describe(e) },
+    }
+    if !kata.runner.is_success(child_out.exit) || child_out.timed_out {
+        if !child_out.stderr.is_empty() {
+            epic_emit_err(child_out.stderr)?
+        }
+        kata.common.error("Could not read pull requests targeting $ref from GitHub.")?
+    }
+    let child_pr = kata.common.chomp(child_out.stdout)
+    let child_layers = stack_children(ref)
+    if epic_ref {
+        if !child_pr.is_empty() || child_layers.len() > 0 {
+            epic_emit("Not ready to land: task PRs targeting $ref are still open.\n")?
+            return 0
+        }
+    } else if child_layers.len() > 0 || !child_pr.is_empty() {
+        epic_emit(
+            "The layers above stay open; run kata status in the top layer for the command that merges the whole stack.\n",
+        )?
+        return 0
+    }
+    let base_ref = status_pr_base_ref(pr)
+    let default_branch = status_pr_default_branch(pr)
+    if base_ref == default_branch {
+        if state == .Some("open") && !status_pr_draft(pr) {
+            let base_text = status_opt_text(base_ref)
+            let base_encoded = kata.common.compare_ref(base_text)?
+            let ref_encoded = kata.common.compare_ref(ref)?
+            epic_emit(
+                "Review: https://github.com/$repo/compare/$base_encoded...$ref_encoded\n",
+            )?
+            epic_emit(
+                "To merge, unless the person asked to review: kata land $number $sha\n",
+            )?
+        } else {
+            epic_emit(
+                "Not ready to land: the PR must be open, ready for review and aimed at the default branch.\n",
+            )?
+        }
+        return 0
+    }
+    let default = match default_branch {
+        .Some(value) => value,
+        .None => fail kata.common.Failure {
+            message: "Could not read the default branch for PR #$number.",
+        },
+    }
+    let reason = ""
+    if !(state == .Some("open") && !status_pr_draft(pr)) {
+        reason = "this PR must be open and ready for review"
+    }
+    let layer = match base_ref {
+        .Some(value) => value,
+        .None => fail kata.common.Failure {
+            message: "Could not read the base branch for PR #$number.",
+        },
+    }
+    let seen = " $ref "
+    let layers: Vec<str> = []
+    while reason.is_empty() && layer != default {
+        if seen.contains(" $layer ") {
+            reason = "the layers below loop back to $layer".clone()
+            break
+        }
+        let next_seen = seen
+        next_seen.push("$layer ")
+        seen = next_seen
+        let owner = status_repo_owner(repo)
+        let below_out = match kata.runner.capture([
+            "gh",
+            "api",
+            "--hostname",
+            "github.com",
+            "repos/$repo/pulls?state=open&head=$owner:$layer",
+            "--jq",
+            ".[0] // empty",
+        ]) {
+            .Ok(out) => out,
+            .Err(e) => fail kata.common.Failure { message: kata.runner.describe(e) },
+        }
+        if !kata.runner.is_success(below_out.exit) || below_out.timed_out {
+            if !below_out.stderr.is_empty() {
+                epic_emit_err(below_out.stderr)?
+            }
+            kata.common.error("Could not read pull requests for layer $layer from GitHub.")?
+        }
+        let below_text = kata.common.chomp(below_out.stdout)
+        if below_text.is_empty() {
+            reason = "layer $layer has no open PR; submit it first".clone()
+        } else {
+            let below_decoded: Option<StatusPull> = try std.json.decode<StatusPull>(below_text)
+            let below = match below_decoded {
+                .Some(value) => value,
+                .None => fail kata.common.Failure {
+                    message: "Could not read the pull request for layer $layer from GitHub.",
+                },
+            }
+            if status_pr_draft(below) {
+                reason = "the PR for layer $layer must be ready for review".clone()
+            } else {
+                let below_number = match status_pr_number(below) {
+                    .Some(value) => "$value",
+                    .None => "null",
+                }
+                let below_sha = match status_pr_head_sha(below) {
+                    .Some(value) => value,
+                    .None => "null",
+                }
+                let old: Vec<str> = []
+                old.push(below_number)
+                old.push(below_sha)
+                for value in layers {
+                    old.push(value.clone())
+                }
+                layers.clear()
+                for value in old {
+                    layers.push(value.clone())
+                }
+                layer = match status_pr_base_ref(below) {
+                    .Some(value) => value,
+                    .None => fail kata.common.Failure {
+                        message: "Could not read the base branch for layer $layer.",
+                    },
+                }
+            }
+        }
+    }
+    if !reason.is_empty() {
+        epic_emit("Not ready to land the stack: $reason.\n")?
+    } else {
+        let count = layers.len() / 2 + 1
+        epic_emit("Stack of $count PRs on $default, bottom to top.\n")?
+        let default_encoded = kata.common.compare_ref(default)?
+        let ref_encoded = kata.common.compare_ref(ref)?
+        epic_emit(
+            "Review the whole stack: https://github.com/$repo/compare/$default_encoded...$ref_encoded\n",
+        )?
+        let tail: Vec<str> = []
+        for value in layers {
+            tail.push(value.clone())
+        }
+        tail.push(number)
+        tail.push(sha)
+        epic_emit(
+            "To merge the whole stack, unless the person asked to review: kata land ${std.text.join(tail, " ")}\n",
+        )?
+    }
+    0
+}
+
+priv fn status_all(dirs: Vec<str>) -> u8 needs {
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kata.common.Failure } {
+    let failed = false
+    epic_emit("REPOSITORY\tBRANCH\tSTACK\tFILES\tINTEGRATION\tSTARTED_BY\tPR\tCHECKS\tPATH\n")?
+    for dir in dirs {
+        let trees_out: Option<kata.runner.Completed> = match kata.runner.capture([
+            "wt",
+            "-C",
+            dir.clone(),
+            "list",
+            "--format=json",
+        ]) {
+            .Ok(out) => .Some(out),
+            .Err(e) => {
+                epic_emit_err(
+                    "kata: Could not read the worktree list for $dir: ${kata.runner.describe(e)}.\n",
+                )?
+                failed = true
+                continue
+            },
+        }
+        let trees_text = match trees_out {
+            .None => {
+                failed = true
+                continue
+            },
+            .Some(out) => {
+                if !kata.runner.is_success(out.exit) || out.timed_out {
+                    if !out.stderr.is_empty() {
+                        epic_emit_err(out.stderr)?
+                    }
+                    failed = true
+                    continue
+                }
+                out.stdout
+            },
+        }
+        let parsed_trees: Option<std.json.Value> = try std.json.Value.parse(trees_text)
+        let trees_value = match parsed_trees {
+            .Some(value) => value,
+            .None => {
+                epic_emit_err(
+                    "kata: Could not read the worktree list for $dir: invalid JSON.\n",
+                )?
+                failed = true
+                continue
+            },
+        }
+        if !status_valid_wt_schema(trees_value) {
+            failed = true
+            continue
+        }
+        let decoded: Option<WtList> = try std.json.decode<WtList>(trees_text)
+        let list = match decoded {
+            .Some(value) => value,
+            .None => {
+                epic_emit_err("kata: Could not read the worktree list for $dir.\n")?
+                failed = true
+                continue
+            },
+        }
+        let wt_repo = list.repo
+        let wt_items = match list.items {
+            .Some(items) => items,
+            .None => {
+                failed = true
+                continue
+            },
+        }
+        let repo_col = status_repo_column(wt_repo, wt_items)
+        let github_repo = status_github_repo(wt_repo)
+        let attempted = status_valid_github_repo(github_repo)
+        let prs: Option<Vec<OpenPr>> = if attempted {
+            let pr_out = kata.runner.capture([
+                "env",
+                "GH_PROMPT_DISABLED=1",
+                "gh",
+                "pr",
+                "list",
+                "--repo",
+                "github.com/$github_repo",
+                "--state",
+                "open",
+                "--limit",
+                "100",
+                "--json",
+                "number,isDraft,isCrossRepository,headRefName,headRefOid,statusCheckRollup,mergeStateStatus",
+            ])
+            let completed: Option<kata.runner.Completed> = match pr_out {
+                .Ok(out) => .Some(out),
+                .Err(e) => {
+                    epic_emit_err(
+                        "kata: Could not read the open pull request list from GitHub: ${kata.runner.describe(e)}.\n",
+                    )?
+                    failed = true
+                    continue
+                },
+            }
+            match completed {
+                .None => .None,
+                .Some(out) => {
+                    if !kata.runner.is_success(out.exit) || out.timed_out {
+                        if !out.stderr.is_empty() {
+                            epic_emit_err(out.stderr)?
+                        }
+                        .None
+                    } else {
+                        let parsed: Option<std.json.Value> = try std.json.Value.parse(out.stdout)
+                        match parsed {
+                            .None => {
+                                epic_emit_err(
+                                    "kata: Could not read the open pull request list from GitHub: invalid JSON.\n",
+                                )?
+                                failed = true
+                                continue
+                            },
+                            .Some(value) => {
+                                if value.is_null() {
+                                    .None
+                                } else if value.is_array() {
+                                    let decoded_prs: Option<Vec<OpenPr>> =
+                                        try std.json.decode<Vec<OpenPr>>(out.stdout)
+                                    match decoded_prs {
+                                        .Some(list) => .Some(list),
+                                        .None => {
+                                            epic_emit_err(
+                                                "kata: Could not read the open pull request list from GitHub.\n",
+                                            )?
+                                            failed = true
+                                            continue
+                                        },
+                                    }
+                                } else {
+                                    epic_emit_err(
+                                        "kata: Could not read the open pull request list from GitHub.\n",
+                                    )?
+                                    failed = true
+                                    continue
+                                }
+                            },
+                        }
+                    }
+                },
+            }
+        } else {
+            .None
+        }
+        let owners_out = match kata.runner.capture([
+            "git",
+            "-C",
+            dir.clone(),
+            "config",
+            "--local",
+            "--get-regexp",
+            r"^branch\..*\.projectstarter$",
+        ]) {
+            .Ok(out) => out.stdout,
+            .Err(_) => "",
+        }
+        let parents_out = match kata.runner.capture([
+            "git",
+            "-C",
+            dir.clone(),
+            "config",
+            "--local",
+            "--get-regexp",
+            r"^branch\..*\.projectstackparent$",
+        ]) {
+            .Ok(out) => out.stdout,
+            .Err(_) => "",
+        }
+        let pendings_out = match kata.runner.capture([
+            "git",
+            "-C",
+            dir.clone(),
+            "config",
+            "--local",
+            "--get-regexp",
+            r"^branch\..*\.projectpending$",
+        ]) {
+            .Ok(out) => out.stdout,
+            .Err(_) => "",
+        }
+        let owners = match status_parse_config(owners_out, "projectstarter", true) {
+            .Some(value) => value,
+            .None => {
+                failed = true
+                continue
+            },
+        }
+        let parents = match status_parse_config(parents_out, "projectstackparent", false) {
+            .Some(value) => value,
+            .None => {
+                failed = true
+                continue
+            },
+        }
+        let pendings = match status_parse_config(pendings_out, "projectpending", false) {
+            .Some(value) => value,
+            .None => {
+                failed = true
+                continue
+            },
+        }
+        let started_map = owners.map
+        let parent_map = parents.map
+        let parent_pairs = parents.pairs
+        let pending_map = pendings.map
+        let prs_len = match prs {
+            .Some(values) => values.len(),
+            .None => 0,
+        }
+        for item in wt_items {
+            let worktree = match item.worktree {
+                .Some(value) => value,
+                .None => continue,
+            }
+            let branch_value = status_opt_clone(item.branch)
+            let branch_key = status_opt_or(branch_value, "")
+            let head_value = item.head
+            let branch_cell = match branch_value {
+                .Some(value) => value,
+                .None => match head_value {
+                    .Some(head) => status_opt_or(head.short_sha, ""),
+                    .None => "",
+                },
+            }
+            let tree_sha: Option<str> = match head_value {
+                .Some(head) => status_opt_clone(head.sha),
+                .None => .None,
+            }
+            let display_state: Option<str> = match item.display {
+                .Some(display) => match display.state {
+                    .Some(value) => .Some(value.clone()),
+                    .None => .None,
+                },
+                .None => .None,
+            }
+            let integration = status_opt_or(display_state, "unknown")
+            let stack_parts: Vec<str> = []
+            match parent_map.lookup(branch_key) {
+                .Some(parent) => stack_parts.push("on $parent"),
+                .None => {},
+            }
+            let children = status_children(parent_pairs, branch_key)
+            if children.len() > 0 {
+                stack_parts.push("above: ${std.text.join(children, ",")}")
+            }
+            match pending_map.lookup(branch_key) {
+                .Some(pending) => stack_parts.push("pending: $pending"),
+                .None => {},
+            }
+            let stack_cell = if stack_parts.len() > 0 {
+                std.text.join(stack_parts, "; ")
+            } else {
+                "-"
+            }
+            let started_by = match started_map.lookup(branch_key) {
+                .Some(value) => value,
+                .None => "-",
+            }
+            let files_cell = if worktree.prunable ?? false {
+                "prunable"
+            } else {
+                match worktree.changes {
+                    .None => "unknown",
+                    .Some(changes) => {
+                        if changes.conflicted ?? false {
+                            "conflicts"
+                        } else if status_changes_dirty(changes) {
+                            "dirty"
+                        } else {
+                            "clean"
+                        }
+                    },
+                }
+            }
+            let pr_index = status_pr_find(prs, branch_value)
+            let pr_cell = status_pr_cell(prs, pr_index, attempted, prs_len, branch_value)
+            let checks_cell = status_pr_checks_for(prs, pr_index, tree_sha)
+            let path = status_opt_or(worktree.path, "")
+            let row = "$repo_col\t$branch_cell\t$stack_cell\t$files_cell\t$integration\t$started_by\t$pr_cell\t$checks_cell\t$path\n"
+            epic_emit(row)?
+        }
+    }
+    if failed { 1 } else { 0 }
+}

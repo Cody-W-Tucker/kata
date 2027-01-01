@@ -1,0 +1,1025 @@
+namespace kata
+
+@derive(std.Json)
+struct EpicRepo {
+    full_name: Option<str>,
+}
+
+@derive(std.Json)
+struct EpicBase {
+    ref: Option<str>,
+    repo: Option<EpicRepo>,
+}
+
+@derive(std.Json)
+struct EpicHead {
+    ref: Option<str>,
+    repo: Option<EpicRepo>,
+}
+
+@derive(std.Json)
+struct EpicPull {
+    number: Option<u64>,
+    merged_at: Option<str>,
+    merge_commit_sha: Option<str>,
+    state: Option<str>,
+    draft: Option<bool>,
+    base: Option<EpicBase>,
+    head: Option<EpicHead>,
+    title: Option<str>,
+    html_url: Option<str>,
+    body: Option<str>,
+}
+
+priv fn epic_emit(
+    text: str,
+) needs { std.sys.Stdio } fails { kata.common.Failure } {
+    std.sys.Stdio.write_out(std.bytes.of_str(text)) catch {
+        std.sys.IoError { .. } => fail kata.common.Failure {
+            message: "Could not write to standard output.",
+        },
+    }
+}
+
+priv fn epic_emit_err(
+    text: str,
+) needs { std.sys.Stdio } fails { kata.common.Failure } {
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str(text)) catch {
+        std.sys.IoError { .. } => fail kata.common.Failure {
+            message: "Could not write to standard error.",
+        },
+    }
+}
+
+priv fn epic_uri_encode(
+    value: str,
+) -> str needs { std.sys.Process } fails { kata.common.Failure } {
+    let out = match kata.runner.capture([
+        "jq",
+        "-rn",
+        "--arg",
+        "v",
+        value.clone(),
+        r#"$v | @uri"#,
+    ]) {
+        .Ok(out) => out,
+        .Err(e) => fail kata.common.Failure { message: kata.runner.describe(e) },
+    }
+    if !kata.runner.is_success(out.exit) || out.timed_out {
+        fail kata.common.Failure { message: "Could not encode $value." }
+    }
+    kata.common.chomp(out.stdout)
+}
+
+priv fn epic_opt_text(value: Option<str>) -> str {
+    match value {
+        .Some(text) => text.clone(),
+        .None => "null",
+    }
+}
+
+priv fn epic_text_or(value: Option<str>, fallback: str) -> str {
+    match value {
+        .Some(text) => text.clone(),
+        .None => fallback.clone(),
+    }
+}
+
+priv fn epic_all_digits(text: str) -> bool {
+    if text.is_empty() {
+        return false
+    }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 48 || b > 57 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn epic_find_opt(text: str, needle: str) -> Option<u64> {
+    let found: Option<u64> = try std.text.find(text, needle)
+    found
+}
+
+priv fn epic_before_first(text: str, needle: str) -> str {
+    match epic_find_opt(text, needle) {
+        .Some(at) => text[0..at].clone(),
+        .None => text.clone(),
+    }
+}
+
+priv fn epic_after_first(text: str, needle: str) -> str {
+    match epic_find_opt(text, needle) {
+        .Some(at) => text[at + needle.len()..text.len()].clone(),
+        .None => text.clone(),
+    }
+}
+
+priv fn epic_repo_owner(repo: str) -> str {
+    epic_before_first(repo, "/")
+}
+
+priv fn epic_decode_pull(text: str) -> Option<EpicPull> {
+    let pull: Option<EpicPull> = try std.json.decode<EpicPull>(text)
+    pull
+}
+
+priv fn epic_decode_pull_pages(text: str) -> Option<Vec<EpicPull>> {
+    let nested: Option<Vec<Vec<EpicPull>>> = try std.json.decode<Vec<Vec<EpicPull>>>(text)
+    match nested {
+        .Some(pages) => {
+            let flat: Vec<EpicPull> = []
+            for page in move pages {
+                for pull in move page {
+                    flat.push(move pull)
+                }
+            }
+            .Some(move flat)
+        },
+        .None => {
+            let flat: Option<Vec<EpicPull>> = try std.json.decode<Vec<EpicPull>>(text)
+            flat
+        },
+    }
+}
+
+priv fn epic_same_ignoring_case(a: str, b: str) -> bool {
+    std.text.ascii_lower_str(a) == std.text.ascii_lower_str(b)
+}
+
+/// The branch an epic's task branch records.
+pub fn epic_of(branch: str, dir: str = ".") -> Option<str> needs { std.sys.Process } {
+    let key = "branch.$branch.projectSprint"
+    let out = match kata.runner.capture(["git", "-C", dir.clone(), "config", "--local", "--get", key]) {
+        .Ok(out) => out,
+        .Err(_) => return .None,
+    }
+    if !kata.runner.is_success(out.exit) || out.timed_out {
+        return .None
+    }
+    let value = kata.common.chomp(out.stdout)
+    if value.is_empty() {
+        .None
+    } else {
+        .Some(value)
+    }
+}
+
+/// Refuse a branch that belongs to the old sprint/part workflow.
+pub fn epic_refuse_sprint(branch: str) fails { kata.common.Failure } {
+    if branch.starts_with("sprint/") || branch.starts_with("part/") {
+        kata.common.error(
+            "$branch belongs to a sprint started with project, so kata leaves it alone. Finish that sprint with project.",
+        )?
+    }
+}
+
+pub fn epic_refuse_unlabelled_task(
+    branch: str,
+    dir: str = ".",
+) needs { std.sys.Process } fails { kata.common.Failure } {
+    epic_refuse_sprint(branch)?
+    let parts = branch.split("/")
+    if parts.len() != 3 || parts[0] != "task" || parts[1].is_empty() || parts[2].is_empty() {
+        return
+    }
+    let epic = parts[1].clone()
+    let recorded: Option<str> = epic_of(branch, dir)
+    if recorded is .Some(_) {
+        return
+    }
+    kata.common.error(
+        "Branch $branch has no recorded epic. Record it with: git config --local branch.$branch.projectSprint $epic, then run the command again.",
+    )?
+}
+
+priv fn epic_lowercase_name(name: str) -> bool {
+    if name.is_empty() {
+        return false
+    }
+    let previous_dash = false
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let digit = b >= 48 && b <= 57
+        let lower = b >= 97 && b <= 122
+        if lower || digit {
+            previous_dash = false
+        } else if b == 45 && !previous_dash && i > 0 {
+            previous_dash = true
+        } else {
+            return false
+        }
+    }
+    !previous_dash
+}
+
+pub fn epic_check_name(
+    name: str,
+) needs { std.sys.Process } fails { kata.common.Failure } {
+    if !epic_lowercase_name(name) {
+        kata.common.error("Use a lowercase-hyphenated epic name, such as login-flow.")?
+    }
+    let out = match kata.runner.capture(["git", "check-ref-format", "refs/heads/epic/$name"]) {
+        .Ok(out) => out,
+        .Err(_) => fail kata.common.Failure { message: "Use a valid epic name." },
+    }
+    if !kata.runner.is_success(out.exit) || out.timed_out {
+        kata.common.error("Use a valid epic name.")?
+    }
+}
+
+pub fn kata_epic_remote_commit(
+    branch: str,
+) -> str needs { std.sys.Process, std.sys.Stdio } fails { kata.common.Failure } {
+    let out = match kata.runner.capture(["git", "ls-remote", "origin", "refs/heads/$branch"]) {
+        .Ok(out) => out,
+        .Err(e) => {
+            epic_emit_err("${kata.runner.describe(e)}\n")?
+            fail kata.common.Failure { message: "Could not read origin's $branch." }
+        },
+    }
+    if !kata.runner.is_success(out.exit) || out.timed_out {
+        if !out.stderr.is_empty() {
+            epic_emit_err(out.stderr)?
+        }
+        kata.common.error("Could not read origin's $branch.")?
+    }
+    let wanted = "refs/heads/$branch"
+    let found: Vec<str> = []
+    for line in out.stdout.lines() {
+        let fields = line.split_whitespace()
+        if fields.len() >= 2 && fields[1] == wanted {
+            found.push(fields[0].clone())
+        }
+    }
+    std.text.join(found, "\n")
+}
+
+pub fn kata_epic_tasks(
+    epic: str,
+    dir: str = ".",
+) -> Vec<str> needs { std.sys.Process } {
+    let out = match kata.runner.capture([
+        "git",
+        "-C",
+        dir.clone(),
+        "config",
+        "--local",
+        "--get-regexp",
+        r"^branch\..*\.projectsprint$",
+    ]) {
+        .Ok(out) => out,
+        .Err(_) => return [],
+    }
+    if !kata.runner.is_success(out.exit) || out.timed_out {
+        return []
+    }
+    let tasks: Vec<str> = []
+    for line in out.stdout.lines() {
+        if line.is_empty() {
+            continue
+        }
+        let at: Option<u64> = try std.text.find(line, " ")
+        let space = match at {
+            .Some(index) => index,
+            .None => continue,
+        }
+        let key = line[0..space]
+        let value = line[space + 1..line.len()]
+        if value != epic {
+            continue
+        }
+        let suffix = ".projectsprint"
+        if !key.starts_with("branch.") || !key.ends_with(suffix) {
+            continue
+        }
+        if key.len() < 7 + suffix.len() {
+            continue
+        }
+        let branch = key[7..key.len() - suffix.len()]
+        if !branch.is_empty() {
+            tasks.push(branch.clone())
+        }
+    }
+    tasks.sort()
+    tasks.dedup()
+    tasks
+}
+
+pub fn kata_epic_print_tasks(
+    epic: str,
+    dir: str = ".",
+    filter: str = "all",
+    to_stderr: bool = false,
+) needs { std.sys.Process, std.sys.Stdio } fails { kata.common.Failure } {
+    let repo_result: Option<str> = try kata.common.repo(dir)
+    let repo = match repo_result {
+        .Some(value) => value,
+        .None => "",
+    }
+    let pulls_text = ""
+    let unreadable = false
+    if !repo.is_empty() {
+        let base_uri = epic_uri_encode("epic/$epic")?
+        let out: Option<kata.runner.Completed> = match kata.runner.capture(
+            [
+                "gh",
+                "api",
+                "--hostname",
+                "github.com",
+                "--paginate",
+                "--slurp",
+                "repos/$repo/pulls?state=all&base=$base_uri&per_page=100",
+            ],
+            .{ cwd: .Some(dir.clone()) },
+        ) {
+            .Ok(completed) => .Some(completed),
+            .Err(_) => .None,
+        }
+        match out {
+            .None => unreadable = true,
+            .Some(completed) => {
+                if !kata.runner.is_success(completed.exit) || completed.timed_out {
+                    unreadable = true
+                } else {
+                    let parsed: Option<std.json.Value> = try std.json.Value.parse(completed.stdout)
+                    match parsed {
+                        .Some(value) => {
+                            if value.is_array() {
+                                pulls_text = completed.stdout.clone()
+                            } else {
+                                unreadable = true
+                            }
+                        },
+                        .None => unreadable = true,
+                    }
+                }
+            },
+        }
+    } else {
+        unreadable = true
+    }
+
+    let tasks: Vec<str> = []
+    for branch in kata_epic_tasks(epic, dir) {
+        tasks.push(branch.clone())
+    }
+    if !pulls_text.is_empty() {
+        match epic_decode_pull_pages(pulls_text) {
+            .Some(pulls) => {
+                for pull in pulls {
+                    let base_matches = match pull.base {
+                        .Some(base) => epic_text_or(base.ref, "") == "epic/$epic",
+                        .None => false,
+                    }
+                    if !base_matches {
+                        continue
+                    }
+                    let head_repo_matches = match pull.head {
+                        .Some(head) => match head.repo {
+                            .Some(head_repo) => epic_same_ignoring_case(
+                                epic_text_or(head_repo.full_name, ""),
+                                repo,
+                            ),
+                            .None => false,
+                        },
+                        .None => false,
+                    }
+                    if !head_repo_matches {
+                        continue
+                    }
+                    let branch = match pull.head {
+                        .Some(head) => epic_text_or(head.ref, ""),
+                        .None => "",
+                    }
+                    if !branch.is_empty() {
+                        tasks.push(branch)
+                    }
+                }
+            },
+            .None => unreadable = true,
+        }
+    }
+    tasks.sort()
+    tasks.dedup()
+
+    let output = ""
+    if filter == "unmerged" {
+        output.push("Tasks not merged:\n")
+    } else {
+        output.push("Tasks:\n")
+    }
+    if unreadable {
+        output.push("  Could not read the task PR list from GitHub; this list may be incomplete.\n")
+    }
+    if tasks.len() == 0 {
+        if !unreadable {
+            output.push("  none\n")
+        }
+        epic_write(output, to_stderr)?
+        return
+    }
+    let printed = false
+    for branch in tasks {
+        if repo.is_empty() {
+            output.push("  $branch: PR unknown (GitHub query failed)\n")
+            printed = true
+            continue
+        }
+        let owner = epic_repo_owner(repo)
+        let out = match kata.runner.capture(
+            [
+                "gh",
+                "api",
+                "--hostname",
+                "github.com",
+                "repos/$repo/pulls?state=all&head=$owner:$branch",
+                "--jq",
+                ".[0] // empty",
+            ],
+            .{ cwd: .Some(dir.clone()) },
+        ) {
+            .Ok(out) => out,
+            .Err(_) => {
+                output.push("  $branch: PR unknown (GitHub query failed)\n")
+                printed = true
+                continue
+            },
+        }
+        if !kata.runner.is_success(out.exit) || out.timed_out {
+            output.push("  $branch: PR unknown (GitHub query failed)\n")
+            printed = true
+            continue
+        }
+        let pr_text = kata.common.chomp(out.stdout)
+        if pr_text.is_empty() {
+            output.push("  $branch: no PR\n")
+            printed = true
+            continue
+        }
+        let pull = epic_decode_pull(pr_text)
+        let line = match pull {
+            .Some(pr) => match pr.number {
+                .Some(number) => {
+                    let status = if pr.merged_at is .Some(_) {
+                        "merged"
+                    } else if (pr.state ?? "") != "open" {
+                        epic_opt_text(pr.state)
+                    } else if pr.draft ?? false {
+                        "draft"
+                    } else {
+                        "open"
+                    }
+                    "#$number $status"
+                },
+                .None => "",
+            },
+            .None => "",
+        }
+        if line.is_empty() {
+            output.push("  $branch: PR unknown (GitHub query failed)\n")
+            printed = true
+            continue
+        }
+        if filter == "unmerged" && line.ends_with(" merged") {
+            continue
+        }
+        output.push("  $branch: $line\n")
+        printed = true
+    }
+    if filter == "unmerged" && !printed && !unreadable {
+        output.push("  none\n")
+    }
+    epic_write(output, to_stderr)?
+}
+
+priv fn epic_write(
+    text: str,
+    to_stderr: bool,
+) needs { std.sys.Stdio } fails { kata.common.Failure } {
+    if to_stderr {
+        epic_emit_err(text)?
+    } else {
+        epic_emit(text)?
+    }
+}
+
+pub fn kata_epic_print_status(
+    epic: str,
+    dir: str = ".",
+) needs { std.sys.Process, std.sys.Stdio } fails { kata.common.Failure } {
+    epic_emit("Epic: epic/$epic\n")?
+    kata_epic_print_tasks(epic, dir)?
+}
+
+pub fn kata_epic_start(
+    args: [str],
+) needs { std.sys.Process, std.sys.Stdio } fails { kata.common.Failure } {
+    if args.len() != 1 {
+        kata.common.error(kata.common.usage("epic"))?
+    }
+    let epic = args[0]
+    epic_check_name(epic)?
+    let branch = "epic/$epic"
+    let default = kata.common.default_branch()?
+    let exists = match kata.runner.capture([
+        "git",
+        "show-ref",
+        "--verify",
+        "--quiet",
+        "refs/heads/$branch",
+    ]) {
+        .Ok(out) => kata.runner.is_success(out.exit) && !out.timed_out,
+        .Err(_) => false,
+    }
+    if exists {
+        kata.common.error("Local branch $branch already exists.")?
+    }
+    let remote = kata_epic_remote_commit(branch)?
+    if !remote.is_empty() {
+        kata.common.error("Origin already has $branch.")?
+    }
+    let fetch = match kata.runner.inherit([
+        "git",
+        "fetch",
+        "-q",
+        "origin",
+        "refs/heads/$default:refs/remotes/origin/$default",
+    ]) {
+        .Ok(exit) => kata.runner.is_success(exit),
+        .Err(_) => false,
+    }
+    if !fetch {
+        kata.common.error("Could not fetch origin's $default.")?
+    }
+    let push = match kata.runner.inherit([
+        "git",
+        "push",
+        "-q",
+        "origin",
+        "refs/remotes/origin/$default:refs/heads/$branch",
+    ]) {
+        .Ok(exit) => kata.runner.is_success(exit),
+        .Err(_) => false,
+    }
+    if !push {
+        kata.common.error("Could not push $branch to origin.")?
+    }
+    epic_emit("Created $branch from origin/$default and pushed it.\n")?
+    epic_emit("Start a task with: kata start --epic $epic <task>\n")?
+}
+
+pub fn kata_epic_status(
+    args: [str],
+) needs { std.sys.Process, std.sys.Stdio } fails { kata.common.Failure } {
+    if args.len() != 1 {
+        kata.common.error(kata.common.usage("epic"))?
+    }
+    let epic = args[0]
+    epic_check_name(epic)?
+    kata_epic_print_status(epic)?
+}
+
+priv fn epic_task_intent(pull: EpicPull) -> str {
+    let body = epic_text_or(pull.body, "")
+    let no_cr = std.text.replace(body, "\r", "")
+    let after_intent = epic_after_first(no_cr, "## Intent\n")
+    let before_changed = epic_before_first(after_intent, "\n## What Changed\n")
+    before_changed.trim()
+}
+
+priv fn epic_landed_numbers(text: str) -> Vec<str> {
+    let numbers: Vec<str> = []
+    for line in text.lines() {
+        if !line.ends_with(")") {
+            continue
+        }
+        let found: Option<u64> = try std.text.rfind(line, "(#")
+        let start = match found {
+            .Some(at) => at,
+            .None => continue,
+        }
+        let end = line.len() - 1
+        if start + 2 > end {
+            continue
+        }
+        let digits = line[start + 2..end]
+        if epic_all_digits(digits) {
+            numbers.push(digits.clone())
+        }
+    }
+    numbers
+}
+
+priv fn epic_number_in(numbers: Vec<str>, number: str) -> bool {
+    for item in numbers {
+        if item == number {
+            return true
+        }
+    }
+    false
+}
+
+priv fn epic_pull_targets(pull: EpicPull, branch: str, repo: str) -> bool {
+    if pull.merged_at is .None {
+        return false
+    }
+    let base_matches = match pull.base {
+        .Some(base) => epic_text_or(base.ref, "") == branch,
+        .None => false,
+    }
+    if !base_matches {
+        return false
+    }
+    match pull.head {
+        .Some(head) => match head.repo {
+            .Some(head_repo) => epic_same_ignoring_case(
+                epic_text_or(head_repo.full_name, ""),
+                repo,
+            ),
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+@derive(std.Show)
+struct EpicPrepared {
+    epic: str,
+    branch: str,
+    worktree: str,
+    intent_file: str,
+}
+
+priv fn epic_submit_prepare(
+    args: [str],
+) -> EpicPrepared needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kata.common.Failure } {
+    let review = args.len() > 0 && args[0] == "--review"
+    let first = if review { 1 } else { 0 }
+    if args.len() != first + 1 {
+        kata.common.error(kata.common.usage("epic"))?
+    }
+    let epic = args[first]
+    if epic.starts_with("-") {
+        kata.common.error(kata.common.usage("epic"))?
+    }
+    epic_check_name(epic)?
+    let branch = "epic/$epic"
+    kata_require_no_mistakes(".")?
+    let remote = kata_epic_remote_commit(branch)?
+    if remote.is_empty() {
+        kata.common.error(
+            "Integration branch $branch does not exist on origin. Start it with: kata epic start $epic",
+        )?
+    }
+    let primary = kata.common.primary()?
+    let found_worktree = kata.common.worktree_of(primary, branch)?
+    let worktree = if found_worktree.is_empty() {
+        let local_exists = match kata.runner.inherit([
+            "git",
+            "-C",
+            primary.clone(),
+            "show-ref",
+            "--verify",
+            "--quiet",
+            "refs/heads/$branch",
+        ]) {
+            .Ok(exit) => kata.runner.is_success(exit),
+            .Err(_) => false,
+        }
+        if local_exists {
+            let switched = match kata.runner.inherit([
+                "wt",
+                "-C",
+                primary.clone(),
+                "switch",
+                "--no-cd",
+                "--no-hooks",
+                "--yes",
+                branch.clone(),
+            ]) {
+                .Ok(exit) => kata.runner.is_success(exit),
+                .Err(_) => false,
+            }
+            if !switched {
+                kata.common.error("Could not create a worktree for $branch.")?
+            }
+        } else {
+            let fetched = match kata.runner.inherit([
+                "git",
+                "fetch",
+                "-q",
+                "origin",
+                "refs/heads/$branch:refs/remotes/origin/$branch",
+            ]) {
+                .Ok(exit) => kata.runner.is_success(exit),
+                .Err(_) => false,
+            }
+            if !fetched {
+                kata.common.error("Could not fetch origin's $branch.")?
+            }
+            let started = kata_start_worktree(primary, branch, "origin/$branch", "")?
+            if started != 0 {
+                std.sys.Process.exit(started)
+            }
+        }
+        kata.common.worktree_of(primary, branch)?
+    } else {
+        found_worktree
+    }
+    if worktree.is_empty() {
+        kata.common.error("Could not find a worktree for $branch.")?
+    }
+    if worktree == primary {
+        kata.common.error(
+            "$branch is checked out in the primary checkout; switch it to the default branch and run this again.",
+        )?
+    }
+    let lock = kata.common.worktree_lock(worktree)?
+    defer kata.common.worktree_unlock(move lock)
+    kata.common.rebase_guard(worktree)?
+    let status_out = match kata.runner.capture(
+        ["git", "status", "--porcelain"],
+        .{ cwd: .Some(worktree.clone()) },
+    ) {
+        .Ok(out) => out,
+        .Err(e) => fail kata.common.Failure { message: "${kata.runner.describe(e)}" },
+    }
+    if !kata.runner.is_success(status_out.exit) || status_out.timed_out {
+        if !status_out.stderr.is_empty() {
+            epic_emit_err(status_out.stderr)?
+        }
+        kata.common.error("Commit or clean changes in $branch before submitting the epic.")?
+    }
+    if !status_out.stdout.is_empty() {
+        kata.common.error("Commit or clean changes in $branch before submitting the epic.")?
+    }
+    kata_catch_up(branch, worktree)?
+    kata_submit_format(worktree)?
+    kata_submit_refuse_ignored_intent(branch, worktree)?
+    let repo = kata.common.repo(worktree)?
+    let base_uri = epic_uri_encode(branch)?
+    let pulls_out = match kata.runner.capture(
+        [
+            "gh",
+            "api",
+            "--hostname",
+            "github.com",
+            "--paginate",
+            "--slurp",
+            "repos/$repo/pulls?state=closed&base=$base_uri&per_page=100",
+        ],
+        .{ cwd: .Some(worktree.clone()) },
+    ) {
+        .Ok(out) => out,
+        .Err(e) => {
+            epic_emit_err("${kata.runner.describe(e)}\n")?
+            fail kata.common.Failure {
+                message: "Could not read merged task pull requests for $branch from GitHub.",
+            }
+        },
+    }
+    if !kata.runner.is_success(pulls_out.exit) || pulls_out.timed_out {
+        if !pulls_out.stderr.is_empty() {
+            epic_emit_err(pulls_out.stderr)?
+        }
+        kata.common.error("Could not read merged task pull requests for $branch from GitHub.")?
+    }
+    let parsed_value: Option<std.json.Value> = try std.json.Value.parse(pulls_out.stdout)
+    let valid_top = match parsed_value {
+        .Some(value) => value.is_array(),
+        .None => false,
+    }
+    if !valid_top {
+        kata.common.error("Could not read merged task pull requests for $branch from GitHub.")?
+    }
+    let all_tasks = match epic_decode_pull_pages(pulls_out.stdout) {
+        .Some(pulls) => pulls,
+        .None => fail kata.common.Failure {
+            message: "Could not read merged task pull requests for $branch from GitHub.",
+        },
+    }
+    let tasks_json: Vec<EpicPull> = []
+    for pull in move all_tasks {
+        if epic_pull_targets(pull, branch, repo) {
+            tasks_json.push(move pull)
+        }
+    }
+    tasks_json.sort_by { (a: EpicPull, b: EpicPull) -> std.Ordering =>
+        std.text.cmp(a.merged_at ?? "", b.merged_at ?? "")
+    }
+    let log_out = match kata.runner.capture(
+        ["git", "log", "--format=%s", "HEAD"],
+        .{ cwd: .Some(worktree.clone()) },
+    ) {
+        .Ok(out) => out,
+        .Err(_) => fail kata.common.Failure { message: "Could not read the commits on $branch." },
+    }
+    if !kata.runner.is_success(log_out.exit) || log_out.timed_out {
+        kata.common.error("Could not read the commits on $branch.")?
+    }
+    let landed = epic_landed_numbers(log_out.stdout)
+    let included: Vec<str> = []
+    for pull in tasks_json {
+        let sha = match pull.merge_commit_sha {
+            .Some(value) => value.clone(),
+            .None => continue,
+        }
+        if sha.is_empty() {
+            continue
+        }
+        let number = match pull.number {
+            .Some(value) => "$value",
+            .None => "null",
+        }
+        let is_ancestor = match kata.runner.capture(
+            ["git", "merge-base", "--is-ancestor", sha.clone(), "HEAD"],
+            .{ cwd: .Some(worktree.clone()) },
+        ) {
+            .Ok(out) => kata.runner.is_success(out.exit) && !out.timed_out,
+            .Err(_) => false,
+        }
+        if is_ancestor || epic_number_in(landed, number) {
+            included.push(sha)
+        }
+    }
+    let left_out: Vec<EpicPull> = []
+    let kept: Vec<EpicPull> = []
+    for pull in move tasks_json {
+        match pull.merge_commit_sha {
+            .Some(sha) => {
+                if epic_number_in(included, sha) {
+                    kept.push(move pull)
+                } else {
+                    left_out.push(move pull)
+                }
+            },
+            .None => {},
+        }
+    }
+    if left_out.len() > 0 {
+        let numbers: Vec<str> = []
+        for pull in left_out {
+            match pull.number {
+                .Some(number) => numbers.push("#$number"),
+                .None => numbers.push("#null"),
+            }
+        }
+        let listed = std.text.join(numbers, ", ")
+        epic_emit_err(
+            "Merged task PRs targeting $branch are not in the submitted HEAD, so they were left out: $listed. If one landed on this epic after the branch was synced, run kata epic submit $epic again.\n",
+        )?
+    }
+    if kept.len() == 0 {
+        kata.common.error("No merged task pull requests target $branch yet.")?
+    }
+    kata_epic_print_tasks(epic, worktree, "unmerged", true)?
+    let intent_file = match kata.runner.capture(
+        ["mktemp"],
+        .{ cwd: .Some(worktree.clone()) },
+    ) {
+        .Ok(out) => if kata.runner.is_success(out.exit) && !out.timed_out {
+            kata.common.chomp(out.stdout)
+        } else {
+            fail kata.common.Failure { message: "Could not build the epic intent." }
+        },
+        .Err(_) => fail kata.common.Failure { message: "Could not build the epic intent." },
+    }
+    let intent = "Epic $branch delivers these merged task pull requests:\n\n"
+    let count: u64 = 0
+    for pull in kept {
+        if count > 0 {
+            intent.push("\n")
+        }
+        let number = match pull.number {
+            .Some(value) => "$value",
+            .None => "null",
+        }
+        let title = epic_opt_text(pull.title)
+        let url = epic_opt_text(pull.html_url)
+        let body = epic_task_intent(pull)
+        intent.push("## Task PR #$number: $title\n$url\n\n$body\n")
+        count += 1
+    }
+    intent.push(
+        "\nDecisions already answered on the task PRs, including roots and needs raised by review, are settled; do not re-raise them in this run.\n",
+    )
+    if review {
+        intent.push(
+            "The person asked to review this epic, so it must not be landed until they have reviewed it and said to merge.\n",
+        )
+    }
+    intent.push("\n")
+    let written = std.sys.write_text(intent_file.clone(), intent) catch {
+        std.sys.IoError { .. } => {
+            epic_remove_file(intent_file)
+            kata.common.error("Could not build the epic intent.")?
+        },
+    }
+    let _ = written
+    let protect = kata.runner.capture(
+        ["kiwari", "protect", "--status"],
+        .{ cwd: .Some(worktree.clone()) },
+    )
+    let protect_ok = match protect {
+        .Ok(out) => {
+            if !out.stdout.is_empty() {
+                epic_emit_err(out.stdout)?
+            }
+            if !out.stderr.is_empty() {
+                epic_emit_err(out.stderr)?
+            }
+            kata.runner.is_success(out.exit) && !out.timed_out
+        },
+        .Err(_) => false,
+    }
+    if !protect_ok {
+        epic_emit_err(
+            "WARNING: GitHub protection is unverified. You can submit a repair PR, but kata land requires protection.\n",
+        )?
+    }
+    epic_emit_err(
+        "Submitting epic $epic from $branch to No Mistakes with the merged task intents.\n",
+    )?
+    EpicPrepared {
+        epic: epic.clone(),
+        branch: branch.clone(),
+        worktree: worktree.clone(),
+        intent_file: intent_file.clone(),
+    }
+}
+
+pub fn kata_epic_submit(
+    args: [str],
+) -> u8 needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kata.common.Failure } {
+    let prepared = epic_submit_prepare(args)?
+    let status = match kata.runner.inherit(
+        [
+            "no-mistakes",
+            "axi",
+            "run",
+            "--intent-file",
+            prepared.intent_file.clone(),
+        ],
+        .Some(prepared.worktree.clone()),
+    ) {
+        .Ok(exit) => kata.runner.exit_code(exit),
+        .Err(e) => {
+            epic_emit_err("${kata.runner.describe(e)}\n")?
+            127
+        },
+    }
+    epic_remove_file(prepared.intent_file)
+    let _ = kata.runner.capture(
+        ["no-mistakes", "axi", "sync"],
+        .{ cwd: .Some(prepared.worktree.clone()) },
+    )
+    status
+}
+
+priv fn epic_remove_file(path: str) needs { std.sys.Fs } {
+    let removed: Option<()> = try std.sys.Fs.remove(path)
+    let _ = removed
+}
+
+pub fn epic(
+    args: [str],
+) -> u8 needs {
+    std.sys.Clock,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kata.common.Failure } {
+    let sub = if args.len() > 0 { args[0] } else { "" }
+    let rest: [str] = if args.len() > 1 { args[1..args.len()] } else { [] }
+    match sub {
+        "start" => {
+            kata_epic_start(rest)?
+            0
+        },
+        "submit" => kata_epic_submit(rest)?,
+        "status" => {
+            kata_epic_status(rest)?
+            0
+        },
+        _ => {
+            kata.common.error(kata.common.usage("epic"))?
+            1
+        },
+    }
+}
