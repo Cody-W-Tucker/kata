@@ -187,6 +187,8 @@ priv fn run_piped(
 }
 
 /// Run `argv` without a shell and capture its standard output and error.
+/// Output is decoded as UTF-8 with replacement characters for invalid bytes;
+/// use `capture_bytes` when a caller needs the raw bytes or strict decoding.
 /// A nonzero exit is returned in `Completed.exit`, not as an error.
 pub fn capture(
     argv: [str],
@@ -237,6 +239,7 @@ pub fn check(
 }
 
 /// Run `argv` without a shell and capture its raw output bytes.
+/// Output beyond `std.sys.MAX_CAPTURE_BYTES` on either stream is an error.
 /// A nonzero exit is returned in `CompletedBytes.exit`, not as an error.
 pub fn capture_bytes(
     argv: [str],
