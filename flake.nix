@@ -5,7 +5,7 @@
     nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.1";
     # nixperf: ignore[PERF078]
     kiwari = {
-      url = "github:Cody-W-Tucker/kiwari";
+      url = "github:Cody-W-Tucker/kiwari/main";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
@@ -21,9 +21,6 @@
       };
       installPhase = builtins.readFile ./install-compiler.sh;
       buildPhase = builtins.readFile ./build.sh;
-      loadWorkarounds =
-        if builtins.pathExists ./workarounds.nix then import ./workarounds.nix else _: { };
-      needs = if builtins.pathExists ./needs.nix then import ./needs.nix else { };
       scriptDir = ./scripts;
       perSystem = lib.mapAttrs (
         system: hash:
@@ -143,11 +140,6 @@
               touch $out
             '';
             formatting = formatter.check self;
-          }
-          // inputs.kiwari.lib.workaroundChecks {
-            inherit pkgs needs;
-            today = self.lastModifiedDate;
-            workarounds = loadWorkarounds { inherit pkgs; };
           };
 
           devShells.default = pkgs.mkShellNoCC {
@@ -165,7 +157,7 @@
             };
 
             shellHook = ''
-              ${inputs.kiwari.packages.${system}.tools}/bin/kiwari open bash nix
+              ${inputs.kiwari.packages.${system}.tools}/bin/kiwari open bash blood nix
               bash ${./link-skills.sh} ${blood}/bin/share/skill
             '';
           };

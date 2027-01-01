@@ -58,7 +58,9 @@ priv fn land_out(
 
 priv fn land_err_raw(text: str) needs { std.sys.Stdio } {
     if !text.is_empty() {
-        let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str(text))
+        std.sys.Stdio.write_err_bytes(std.bytes.of_str(text)) catch {
+            e => land_warn("kata land: could not forward command output to stderr: $e"),
+        }
     }
 }
 
@@ -69,17 +71,17 @@ priv fn land_warn(message: str) needs { std.sys.Stdio } {
 priv fn land_capture_show(
     argv: [str],
 ) -> Option<str> needs { std.sys.Process, std.sys.Stdio } {
-    match kata.runner.capture(argv) {
+    match kata.runner.capture_lossy_utf8_with_status(argv) {
         .Ok(out) => {
             land_err_raw(out.stderr)
-            if kata.runner.is_success(out.exit) && !out.timed_out {
-                .Some(kata.common.chomp(out.stdout))
+            if kata.runner.exited_zero(out.exit) && !out.timed_out {
+                .Some(kata.common.strip_trailing_newlines(out.stdout))
             } else {
                 .None
             }
         },
         .Err(e) => {
-            land_warn(kata.runner.describe(e))
+            land_warn(kata.runner.format_process_error(e))
             .None
         },
     }
@@ -88,14 +90,14 @@ priv fn land_capture_show(
 priv fn land_run_to_stderr(
     argv: [str],
 ) -> bool needs { std.sys.Process, std.sys.Stdio } {
-    match kata.runner.capture(argv) {
+    match kata.runner.capture_lossy_utf8_with_status(argv) {
         .Ok(out) => {
             land_err_raw(out.stdout)
             land_err_raw(out.stderr)
-            kata.runner.is_success(out.exit) && !out.timed_out
+            kata.runner.exited_zero(out.exit) && !out.timed_out
         },
         .Err(e) => {
-            land_warn(kata.runner.describe(e))
+            land_warn(kata.runner.format_process_error(e))
             false
         },
     }
@@ -104,14 +106,14 @@ priv fn land_run_to_stderr(
 priv fn land_run_checked(
     argv: [str],
 ) needs { std.sys.Process, std.sys.Stdio } {
-    match kata.runner.inherit(argv) {
+    match kata.runner.run_with_inherited_stdio(argv) {
         .Ok(exit) => {
-            if !kata.runner.is_success(exit) {
-                std.sys.Process.exit(kata.runner.exit_code(exit))
+            if !kata.runner.exited_zero(exit) {
+                std.sys.Process.exit(kata.runner.shell_exit_code(exit))
             }
         },
         .Err(e) => {
-            land_warn(kata.runner.describe(e))
+            land_warn(kata.runner.format_process_error(e))
             std.sys.Process.exit(127)
         },
     }
@@ -240,7 +242,7 @@ priv fn land_refuse_unlabelled_task(
         return
     }
     let epic = parts[1].clone()
-    kata.common.error(
+    kata.common.fail_with_message(
         "Branch $branch has no recorded epic. Record it with: git config --local branch.$branch.projectSprint $epic, then run the command again.",
     )?
 }
@@ -263,7 +265,7 @@ priv fn land_read_pull(
     repo: str,
     number: str,
 ) -> Option<LandPull> needs { std.sys.Process, std.sys.Stdio } {
-    let raw = match kata.common.gh_pull(repo, number) {
+    let raw = match kata.common.fetch_pull_request_json(repo, number) {
         .Some(raw) => raw,
         .None => return .None,
     }
@@ -605,8 +607,7 @@ priv fn kata_land_merge(
     }
 }
 
-/// Update the primary checkout to include the merge when it is on `base`.
-priv fn kata_update_primary(
+priv fn fast_forward_primary_if_on_base(
     primary: str,
     base: str,
 ) -> bool needs { std.sys.Process, std.sys.Stdio } fails { kata.common.Failure } {
@@ -631,7 +632,7 @@ priv fn kata_update_primary(
         land_warn("Left the main checkout at $primary on $where; switch it to $base and pull to get the merge.")
         return false
     }
-    let pulled = match kata.runner.inherit([
+    let pulled = match kata.runner.run_with_inherited_stdio([
         "git",
         "-C",
         primary.clone(),
@@ -641,9 +642,9 @@ priv fn kata_update_primary(
         "origin",
         base.clone(),
     ]) {
-        .Ok(exit) => kata.runner.is_success(exit),
+        .Ok(exit) => kata.runner.exited_zero(exit),
         .Err(e) => {
-            land_warn(kata.runner.describe(e))
+            land_warn(kata.runner.format_process_error(e))
             false
         },
     }
@@ -656,8 +657,7 @@ priv fn kata_update_primary(
     false
 }
 
-/// Run the flake's after-merge package from the primary checkout when present.
-priv fn kata_after_merge(
+priv fn run_optional_after_merge_package(
     primary: str,
 ) needs {
     std.sys.Fs,
@@ -683,14 +683,14 @@ priv fn kata_after_merge(
             if text != "true" {
                 return
             }
-            let run_ok = match kata.runner.inherit([
+            let run_ok = match kata.runner.run_with_inherited_stdio([
                 "nix",
                 "run",
                 ".#after-merge",
             ], .Some(primary.clone())) {
-                .Ok(exit) => kata.runner.is_success(exit),
+                .Ok(exit) => kata.runner.exited_zero(exit),
                 .Err(e) => {
-                    land_warn(kata.runner.describe(e))
+                    land_warn(kata.runner.format_process_error(e))
                     false
                 },
             }
@@ -704,8 +704,7 @@ priv fn kata_after_merge(
     land_warn("WARNING: the PR is merged, but the after-merge step failed (see above). Retry with cd $quoted && nix run .#after-merge")
 }
 
-/// Squash-merge reviewed pull requests or a stack of them, then finish cleanup steps.
-pub fn kata_land(args: [str]) -> u8 needs {
+pub fn squash_merge_reviewed_prs_and_clean_up(args: [str]) -> u8 needs {
     std.sys.Clock,
     std.sys.Env,
     std.sys.Fs,
@@ -713,7 +712,7 @@ pub fn kata_land(args: [str]) -> u8 needs {
     std.sys.Stdio,
 } fails { kata.common.Failure } {
     if args.len() < 2 || args.len() % 2 != 0 {
-        kata.common.error(kata.common.usage("land"))?
+        kata.common.fail_with_message(kata.common.command_usage_or_empty("land"))?
     }
     let numbers: Vec<str> = []
     let shas: Vec<str> = []
@@ -722,7 +721,7 @@ pub fn kata_land(args: [str]) -> u8 needs {
         let number = args[arg_index]
         let sha = args[arg_index + 1]
         if !land_valid_pr_number(number) || !land_valid_sha(sha) {
-            kata.common.error(kata.common.usage("land"))?
+            kata.common.fail_with_message(kata.common.command_usage_or_empty("land"))?
         }
         for j in 0..numbers.len() {
             if numbers[j] == number {
@@ -734,7 +733,7 @@ pub fn kata_land(args: [str]) -> u8 needs {
         shas.push(sha.clone())
         arg_index += 2
     }
-    let repo = kata.common.repo()?
+    let repo = kata.common.origin_owner_and_repo()?
     let count = numbers.len()
     let base = ""
     let expected = ""
@@ -762,13 +761,13 @@ pub fn kata_land(args: [str]) -> u8 needs {
             expected = base.clone()
         }
         let actual_base = land_pull_base_ref(pull)
-        epic_refuse_sprint(actual_base)?
+        reject_legacy_sprint_or_part_branch(actual_base)?
         let head_ref = land_pull_head_ref(pull)
         let mut_head = ""
         let task_epic = ""
         if !head_ref.is_empty() {
-            epic_refuse_sprint(head_ref)?
-            task_epic = epic_of(head_ref) ?? ""
+            reject_legacy_sprint_or_part_branch(head_ref)?
+            task_epic = recorded_epic_branch(head_ref) ?? ""
             land_refuse_unlabelled_task(head_ref, task_epic)?
             if land_pull_head_in_repo(pull, repo) {
                 mut_head = head_ref.clone()
@@ -828,7 +827,7 @@ pub fn kata_land(args: [str]) -> u8 needs {
         }
         index += 1
     }
-    let primary = kata.common.primary()?
+    let primary = kata.common.primary_checkout_path()?
     if landed == count {
         land_warn("GitHub had already merged this at the reviewed head; finishing the remaining steps.")
     } else if landed > 0 {
@@ -849,9 +848,9 @@ pub fn kata_land(args: [str]) -> u8 needs {
         land_out("Merged https://github.com/$repo/pull/$number\n")?
     }
     if !task {
-        let updated = kata_update_primary(primary, base)?
+        let updated = fast_forward_primary_if_on_base(primary, base)?
         if updated {
-            kata_after_merge(primary)
+            run_optional_after_merge_package(primary)
         } else if land_is_file("$primary/flake.nix") {
             let quoted = land_quote(primary)
             land_warn("Any after-merge package did not run. Once the main checkout has the merge, run cd $quoted && nix run .#after-merge if the flake has one.")
@@ -860,7 +859,7 @@ pub fn kata_land(args: [str]) -> u8 needs {
     for i in 0..heads.len() {
         let head = heads[i].clone()
         if !head.is_empty() {
-            let worktree = kata.common.worktree_of(primary, head)?
+            let worktree = kata.common.branch_worktree_path_or_empty(primary, head)?
             if !worktree.is_empty() {
                 let quoted = land_quote(head)
                 let sha = shas[i]
