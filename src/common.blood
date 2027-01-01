@@ -1,17 +1,14 @@
 namespace kata.common
 
-/// A user-facing Kata failure.
 @derive(std.Show)
 pub struct Failure {
     pub message: str,
 }
 
-/// Stop with a user-facing Kata error.
 pub fn error(message: str) fails { Failure } {
     fail Failure { message: message.clone() }
 }
 
-/// Strip trailing newlines the way shell command substitution does.
 pub fn chomp(s: str) -> str {
     let end = s.len()
     while end > 0 && s.byte(end - 1) == 10 {
@@ -20,7 +17,6 @@ pub fn chomp(s: str) -> str {
     s[0..end].clone()
 }
 
-/// Print the usage line for a known command, or empty text for an unknown name.
 pub fn usage(command: str) -> str {
     match command {
         "guide" => "Usage: kata guide [route|epic|stack|submit]",
@@ -35,7 +31,6 @@ pub fn usage(command: str) -> str {
     }
 }
 
-/// Percent-encode a ref the way `jq -rn --arg v "$1" '$v | @uri | gsub("%2F"; "/")'` does.
 pub fn compare_ref(value: str) -> str needs { std.sys.Process } fails { Failure } {
     let out = match kata.runner.check(
         [
@@ -96,7 +91,6 @@ priv fn chomped_text(move bytes: Vec<u8>) -> Option<str> {
     segment_text(raw, 0, end)
 }
 
-/// The primary checkout path.
 pub fn primary() -> str needs { std.sys.Process } fails { Failure } {
     let message = "Run this inside a Git working copy."
     let out = match kata.runner.capture_bytes([
@@ -146,7 +140,6 @@ priv fn valid_repo_part(part: str) -> bool {
     true
 }
 
-/// The `owner/repository` from origin's GitHub URL.
 pub fn repo(dir: str = ".") -> str needs { std.sys.Process } fails { Failure } {
     let message = "Use an origin URL pointing to a repository on github.com."
     let out = match kata.runner.capture_bytes([
@@ -190,7 +183,6 @@ pub fn repo(dir: str = ".") -> str needs { std.sys.Process } fails { Failure } {
     "$owner/$cleaned"
 }
 
-/// Fetch a pull request JSON object, printing gh's error output to stderr on failure.
 pub fn gh_pull(
     repo: str,
     number: str,
@@ -229,7 +221,6 @@ pub fn gh_pull(
     }
 }
 
-/// The worktree path that has `branch` checked out, or empty text when none does.
 pub fn worktree_of(
     dir: str,
     branch: str,
@@ -274,7 +265,6 @@ pub fn worktree_of(
     found
 }
 
-/// Origin's default branch name.
 pub fn default_branch() -> str needs { std.sys.Process } fails { Failure } {
     let message = "origin has no default branch. Push the initial project before starting work."
     let out = match kata.runner.capture_bytes(["git", "ls-remote", "--symref", "origin", "HEAD"]) {
@@ -311,7 +301,6 @@ pub fn default_branch() -> str needs { std.sys.Process } fails { Failure } {
     branch
 }
 
-/// Acquire the worktree's project lock, waiting up to 300 seconds.
 pub fn worktree_lock(
     dir: str,
 ) -> std.os.Fd needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Failure } {
@@ -371,12 +360,10 @@ pub fn worktree_lock(
     fd
 }
 
-/// Release the worktree lock acquired by `worktree_lock`.
 pub fn worktree_unlock(move fd: std.os.Fd) needs { std.sys.Fs } {
     std.sys.Fs.close_quiet(move fd)
 }
 
-/// Fail when a Git rebase is in progress.
 pub fn rebase_guard(dir: str = ".") needs { std.sys.Process, std.sys.Fs } fails { Failure } {
     for state in ["rebase-merge", "rebase-apply"] {
         let out = match kata.runner.check_bytes([
@@ -431,7 +418,6 @@ pub fn rebase_guard(dir: str = ".") needs { std.sys.Process, std.sys.Fs } fails 
     }
 }
 
-/// The content hash used to compare commits by patch.
 pub fn patch_key(
     dir: str,
     commit: str,
@@ -501,7 +487,6 @@ pub fn patch_key(
     }
 }
 
-/// Commits in `tip` not in `upstream` that have no patch-identical commit in `upstream`.
 pub fn commits_without_patch(
     dir: str,
     upstream: str,
@@ -607,7 +592,6 @@ pub fn commits_without_patch(
     .Some(std.text.join(lines, "\n"))
 }
 
-/// Commits in `tip` that `sha` lacks, comparing patches.
 pub fn commits_lacking(
     dir: str,
     tip: str,

@@ -109,7 +109,6 @@ priv fn remove_has_merged_head(text: str, sha: str) -> bool {
     false
 }
 
-/// Remove a merged branch and its worktree when they hold nothing the PR lacks.
 pub fn kata_remove(args: [str]) -> u8 needs {
     std.sys.Clock,
     std.sys.Fs,

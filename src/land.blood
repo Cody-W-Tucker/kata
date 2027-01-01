@@ -605,7 +605,6 @@ priv fn kata_land_merge(
     }
 }
 
-/// Update the primary checkout to include the merge when it is on `base`.
 priv fn kata_update_primary(
     primary: str,
     base: str,
@@ -656,7 +655,6 @@ priv fn kata_update_primary(
     false
 }
 
-/// Run the flake's after-merge package from the primary checkout when present.
 priv fn kata_after_merge(
     primary: str,
 ) needs {
@@ -704,7 +702,6 @@ priv fn kata_after_merge(
     land_warn("WARNING: the PR is merged, but the after-merge step failed (see above). Retry with cd $quoted && nix run .#after-merge")
 }
 
-/// Squash-merge reviewed pull requests or a stack of them, then finish cleanup steps.
 pub fn kata_land(args: [str]) -> u8 needs {
     std.sys.Clock,
     std.sys.Env,

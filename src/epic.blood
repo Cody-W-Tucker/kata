@@ -149,7 +149,6 @@ priv fn epic_same_ignoring_case(a: str, b: str) -> bool {
     std.text.ascii_lower_str(a) == std.text.ascii_lower_str(b)
 }
 
-/// The branch an epic's task branch records.
 pub fn epic_of(branch: str, dir: str = ".") -> Option<str> needs { std.sys.Process } {
     let key = "branch.$branch.projectSprint"
     let out = match kata.runner.capture(["git", "-C", dir.clone(), "config", "--local", "--get", key]) {
@@ -167,7 +166,6 @@ pub fn epic_of(branch: str, dir: str = ".") -> Option<str> needs { std.sys.Proce
     }
 }
 
-/// Refuse a branch that belongs to the old sprint/part workflow.
 pub fn epic_refuse_sprint(branch: str) fails { kata.common.Failure } {
     if branch.starts_with("sprint/") || branch.starts_with("part/") {
         kata.common.error(

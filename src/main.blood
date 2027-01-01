@@ -122,7 +122,6 @@ priv fn dispatch(args: [str]) -> u8 needs {
     }
 }
 
-/// Run the kata command line.
 pub fn main() -> u8 needs {
     std.sys.Clock,
     std.sys.Env,
