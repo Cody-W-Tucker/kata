@@ -1,0 +1,198 @@
+namespace kata.runner
+
+/// How to run a child process.
+pub struct Options {
+    /// Working directory; the current directory when absent.
+    pub cwd: Option<str> = .None,
+    /// Text fed to the child's standard input in capture mode.
+    pub stdin: Option<str> = .None,
+    /// Wall-clock limit in milliseconds; 0 or absent means no timeout.
+    pub timeout_ms: Option<u64> = .None,
+}
+
+/// What a captured child produced and how it ended.
+pub struct Completed {
+    pub exit: std.sys.Exit,
+    pub stdout: str,
+    pub stderr: str,
+    pub timed_out: bool,
+}
+
+/// A child process could not be run or handled.
+pub enum Error {
+    EmptyArgv,
+    Spawn { argv: Vec<str>, cause: std.sys.IoError },
+    Stdin { argv: Vec<str>, cause: std.sys.IoError },
+    Nonzero { argv: Vec<str>, result: Completed },
+}
+
+priv fn clone_argv(argv: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for arg in argv {
+        out.push(arg.clone())
+    }
+    out
+}
+
+priv fn build_command(argv: [str], options: Options) -> std.sys.Command {
+    let cmd = std.sys.command(argv[0].clone())
+    for i in 1..argv.len() {
+        std.sys.arg(mut cmd, argv[i].clone())
+    }
+    if options.cwd is .Some(dir) {
+        std.sys.in_dir(mut cmd, dir)
+    }
+    if options.timeout_ms is .Some(ms) {
+        std.sys.timeout(mut cmd, ms * 1_000_000)
+    }
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    cmd
+}
+
+/// Run `argv` without a shell and capture its standard output and error.
+/// A nonzero exit is returned in `Completed.exit`, not as an error.
+pub fn capture(
+    argv: [str],
+    options: Options = .{},
+) -> Result<Completed, Error> needs { std.sys.Process } {
+    if argv.is_empty() {
+        return .Err(.EmptyArgv)
+    }
+    let cmd = build_command(argv, options)
+    if options.stdin is .Some(text) {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+            e => return .Err(.Spawn { argv: clone_argv(argv), cause: e }),
+        }
+        child.write_all(std.bytes.of_str(text)) catch {
+            e => {
+                child.abort()
+                return .Err(.Stdin { argv: clone_argv(argv), cause: e })
+            },
+        }
+        let out = child.close() catch {
+            e => return .Err(.Spawn { argv: clone_argv(argv), cause: e }),
+        }
+        return .Ok(Completed {
+            exit: out.status,
+            stdout: out.stdout,
+            stderr: out.stderr,
+            timed_out: out.timed_out,
+        })
+    }
+    let out = std.sys.Process.run_status(cmd) catch {
+        e => return .Err(.Spawn { argv: clone_argv(argv), cause: e }),
+    }
+    .Ok(Completed {
+        exit: out.status,
+        stdout: out.stdout,
+        stderr: out.stderr,
+        timed_out: out.timed_out,
+    })
+}
+
+/// Run `argv` without a shell and require a zero exit code.
+pub fn check(
+    argv: [str],
+    options: Options = .{},
+) -> Result<Completed, Error> needs { std.sys.Process } {
+    let completed = match capture(argv, options) {
+        .Ok(completed) => completed,
+        .Err(e) => return .Err(e),
+    }
+    if is_success(completed.exit) && !completed.timed_out {
+        .Ok(completed)
+    } else {
+        .Err(.Nonzero { argv: clone_argv(argv), result: completed })
+    }
+}
+
+/// Run `argv` without a shell with standard input, output and error inherited.
+pub fn inherit(
+    argv: [str],
+    options: Options = .{},
+) -> Result<std.sys.Exit, Error> needs { std.sys.Process } {
+    if argv.is_empty() {
+        return .Err(.EmptyArgv)
+    }
+    let raw_argv: Vec<std.bytes.Bytes> = []
+    for arg in argv {
+        raw_argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(arg)))
+    }
+    let raw = std.sys.RawCommand.new(raw_argv)
+    if options.cwd is .Some(dir) {
+        std.sys.RawCommand.in_dir(mut raw, dir)
+    }
+    let spawn = std.sys.SpawnOptions {
+        stdin: .Inherit,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: false,
+    }
+    let exit = std.sys.run_raw_inherit(raw, spawn) catch {
+        e => return .Err(.Spawn { argv: clone_argv(argv), cause: e }),
+    }
+    .Ok(exit)
+}
+
+/// Whether an exit status is success.
+pub fn is_success(exit: std.sys.Exit) -> bool {
+    match exit {
+        .Code { code } => code == 0,
+        .Signal { .. } => false,
+        .Unknown => false,
+    }
+}
+
+/// The shell-style exit code for a status.
+pub fn exit_code(exit: std.sys.Exit) -> u8 {
+    match exit {
+        .Code { code } => code,
+        .Signal { number } => 128 + number,
+        .Unknown => 1,
+    }
+}
+
+/// A human-readable description of the command's name.
+priv fn command_name(argv: Vec<str>) -> str {
+    if argv.is_empty() {
+        "command"
+    } else {
+        argv[0].clone()
+    }
+}
+
+/// A human-readable description of a status.
+priv fn status_label(exit: std.sys.Exit) -> str {
+    match exit {
+        .Code { code } => "exit $code",
+        .Signal { number } => "signal $number",
+        .Unknown => "unknown status",
+    }
+}
+
+/// A human-readable message for a runner error.
+pub fn describe(error: Error) -> str {
+    match error {
+        .EmptyArgv => "empty command",
+        .Spawn { argv, cause } => {
+            let name = command_name(argv)
+            "could not run $name: $cause"
+        },
+        .Stdin { argv, cause } => {
+            let name = command_name(argv)
+            "could not write to $name: $cause"
+        },
+        .Nonzero { argv, result } => {
+            let name = command_name(argv)
+            let label = status_label(result.exit)
+            let detail = result.stderr.trim()
+            if detail.is_empty() {
+                "$name failed ($label)"
+            } else {
+                "$name failed ($label): $detail"
+            }
+        },
+    }
+}

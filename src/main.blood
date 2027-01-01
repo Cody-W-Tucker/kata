@@ -1,0 +1,151 @@
+namespace kata
+
+priv fn help_text() -> str {
+    r#"Usage: kata <command> [arguments]
+
+Commands:
+  guide [topic]                       Show just-in-time workflow guides (route, epic, stack, submit)
+  start <branch> [--from <layer>] [dir]  Create a worktree from origin's default branch or on a stack layer
+  start --epic <epic> <task> [dir]    Create a worktree for a task from origin/epic/<epic>
+  stack [status]                      Show the layers below and above the current branch
+  stack restack [<layer>]             Rebase the current layer onto the layer below it, or onto a new one
+  stack pending <note> | clear        Record or clear dependent work that blocks submitting
+  epic start <epic>                   Create epic/<epic> from the default branch and push it
+  epic submit [--review] <epic>       Open the epic PR into the default branch with its merged task intents
+  epic status <epic>                  List the epic's tasks with their PR and state
+  submit '<what the user asked for>'  Submit committed work to No Mistakes
+  submit --intent-file <path>         Submit it with a longer intent written to a file
+  submit --base <layer> '<intent>'    Place the branch on that layer, then submit it as a stack layer
+  submit                              Reattach to the branch's run after a wait expires
+  status [pr]                         Show a PR's head, what the local branch lacks, and the land command
+  status --all [dirs...]              Show worktrees, starter, integration, open PRs and check progress
+  land <pr> <sha> [<pr> <sha>...]     Squash-merge the reviewed PR or stack heads, run after-merge, print cleanup
+  remove <branch> <sha>               Remove a merged branch and its worktree when they hold nothing the PR lacks
+"#
+}
+
+priv fn out(text: str) needs { std.sys.Stdio } fails { kata.common.Failure } {
+    std.sys.Stdio.write_out(std.bytes.of_str(text)) catch {
+        std.sys.IoError { .. } => fail kata.common.Failure {
+            message: "Could not write to standard output.",
+        },
+    }
+}
+
+priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { kata.common.Failure } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, path: failed } => fail kata.common.Failure {
+            message: "Could not read $failed: ${std.sys.IoKind.message(kind)}",
+        },
+        std.Malformed { .. } => fail kata.common.Failure {
+            message: "Could not read $path: invalid UTF-8",
+        },
+    }
+}
+
+priv fn guides_root() -> str needs { std.sys.Env } {
+    std.sys.Env.var("KATA_GUIDES") ?? "skills/kata"
+}
+
+priv fn guide(args: [str]) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+} fails { kata.common.Failure } {
+    if args.len() > 1 {
+        kata.common.error(kata.common.usage("guide"))?
+    }
+    let root = guides_root()
+    if args.len() == 0 {
+        out(read_text("$root/references/index.md")?)?
+        return 0
+    }
+    let topic = args[0]
+    match topic {
+        "route" | "epic" | "stack" | "submit" => {
+            out(read_text("$root/references/$topic.md")?)?
+            0
+        },
+        _ => {
+            kata.common.error("Unknown guide topic: $topic (available: route, epic, stack, submit)")?
+            1
+        },
+    }
+}
+
+priv fn delegate(
+    command: str,
+    rest: [str],
+) -> u8 needs { std.sys.Env, std.sys.Process } fails { kata.common.Failure } {
+    let bash = match std.sys.Env.var("KATA_LEGACY_BASH") {
+        .Some(path) => path,
+        .None => fail kata.common.Failure {
+            message: "KATA_LEGACY_BASH is not set, so the legacy command cannot run.",
+        },
+    }
+    let argv: Vec<str> = [bash, command.clone()]
+    for arg in rest {
+        argv.push(arg.clone())
+    }
+    let exit = match kata.runner.inherit(argv.view_of()) {
+        .Ok(exit) => exit,
+        .Err(e) => fail kata.common.Failure { message: kata.runner.describe(e) },
+    }
+    kata.runner.exit_code(exit)
+}
+
+priv fn dispatch(args: [str]) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kata.common.Failure } {
+    if args.is_empty() {
+        out(help_text())?
+        return 1
+    }
+    let command = args[0]
+    let rest = args[1..args.len()]
+    match command {
+        "guide" => {
+            if !rest.is_empty() && (rest[0] == "--help" || rest[0] == "-h") {
+                out("${kata.common.usage("guide")}\n")?
+                0
+            } else {
+                guide(rest)?
+            }
+        },
+        "start" | "stack" | "epic" | "submit" | "status" | "land" | "remove" => {
+            if !rest.is_empty() && (rest[0] == "--help" || rest[0] == "-h") {
+                out("${kata.common.usage(command)}\n")?
+                0
+            } else {
+                delegate(command, rest)?
+            }
+        },
+        "help" | "--help" | "-h" => {
+            out(help_text())?
+            0
+        },
+        _ => {
+            out("Unknown command: $command\n${help_text()}")?
+            1
+        },
+    }
+}
+
+/// Run the kata command line.
+pub fn main() -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} {
+    let args = std.os.args()
+    dispatch(args.view_of()) catch {
+        kata.common.Failure { message } => {
+            std.sys.Stdio.eprintln("kata: $message")
+            1
+        },
+    }
+}

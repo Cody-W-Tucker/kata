@@ -1,0 +1,480 @@
+namespace kata.common
+
+/// A user-facing Kata failure.
+@derive(std.Show)
+pub struct Failure {
+    pub message: str,
+}
+
+/// Stop with a user-facing Kata error.
+pub fn error(message: str) fails { Failure } {
+    fail Failure { message: message.clone() }
+}
+
+/// Strip trailing newlines the way shell command substitution does.
+pub fn chomp(s: str) -> str {
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == 10 {
+        end -= 1
+    }
+    s[0..end].clone()
+}
+
+/// Print the usage line for a known command, or empty text for an unknown name.
+pub fn usage(command: str) -> str {
+    match command {
+        "guide" => "Usage: kata guide [route|epic|stack|submit]",
+        "start" => "Usage: kata start <branch> [--from <layer-below>] [directory] | kata start --epic <epic> <task> [directory]",
+        "stack" => "Usage: kata stack [status] | kata stack restack [<layer-below>] | kata stack pending <note> | kata stack clear",
+        "epic" => "Usage: kata epic start <epic> | kata epic submit [--review] <epic> | kata epic status <epic>",
+        "submit" => "Usage: kata submit [--force] [--base <layer-below>] [--] '<what the user asked for>' | kata submit [--force] [--base <layer-below>] --intent-file <path> | kata submit (reattach to the branch's run)",
+        "status" => "Usage: kata status [PR number] | kata status --all [dirs...]",
+        "land" => "Usage: kata land <PR number> <full reviewed head SHA> [<PR number> <full reviewed head SHA>...] (stack layers bottom to top, or a task PR into its integration branch)",
+        "remove" => "Usage: kata remove <branch> <full merged head SHA>",
+        _ => "",
+    }
+}
+
+/// Percent-encode a ref the way `jq -rn --arg v "$1" '$v | @uri | gsub("%2F"; "/")'` does.
+pub fn compare_ref(value: str) -> str needs { std.sys.Process } fails { Failure } {
+    let out = match kata.runner.check(
+        [
+            "jq",
+            "-rn",
+            "--arg",
+            "v",
+            value.clone(),
+            r#"$v | @uri | gsub("%2F"; "/")"#,
+        ],
+    ) {
+        .Ok(out) => out,
+        .Err(e) => fail Failure { message: kata.runner.describe(e) },
+    }
+    chomp(out.stdout)
+}
+
+/// The primary checkout path.
+pub fn primary() -> str needs { std.sys.Process } fails { Failure } {
+    let message = "Run this inside a Git working copy."
+    let out = match kata.runner.capture([
+        "git",
+        "worktree",
+        "list",
+        "--porcelain",
+        "-z",
+    ]) {
+        .Ok(out) => out,
+        .Err(_) => fail Failure { message: message },
+    }
+    if !kata.runner.is_success(out.exit) || out.timed_out {
+        fail Failure { message: message }
+    }
+    let text = out.stdout
+    let at = 0
+    while at < text.len() && text.byte(at) != 0 {
+        at += 1
+    }
+    if at >= text.len() {
+        fail Failure { message: message }
+    }
+    let entry = text[0..at].clone()
+    if entry.starts_with("worktree ") {
+        entry[9..entry.len()].clone()
+    } else {
+        entry
+    }
+}
+
+priv fn valid_repo_part(part: str) -> bool {
+    if part.is_empty() {
+        return false
+    }
+    for i in 0..part.len() {
+        let b = part.byte(i)
+        let allowed = (b >= 48 && b <= 57) ||
+            (b >= 65 && b <= 90) ||
+            (b >= 97 && b <= 122) ||
+            b == 45 ||
+            b == 46 ||
+            b == 95
+        if !allowed {
+            return false
+        }
+    }
+    true
+}
+
+/// The `owner/repository` from origin's GitHub URL.
+pub fn repo() -> str needs { std.sys.Process } fails { Failure } {
+    let message = "Use an origin URL pointing to a repository on github.com."
+    let out = match kata.runner.capture([
+        "git",
+        "remote",
+        "get-url",
+        "origin",
+    ]) {
+        .Ok(out) => out,
+        .Err(_) => fail Failure { message: message },
+    }
+    if !kata.runner.is_success(out.exit) || out.timed_out {
+        fail Failure { message: message }
+    }
+    let url = chomp(out.stdout)
+    let path = if url.starts_with("https://github.com/") {
+        url["https://github.com/".len()..url.len()].clone()
+    } else if url.starts_with("git@github.com:") {
+        url["git@github.com:".len()..url.len()].clone()
+    } else if url.starts_with("ssh://git@github.com/") {
+        url["ssh://git@github.com/".len()..url.len()].clone()
+    } else {
+        fail Failure { message: message }
+    }
+    let parts = path.split("/")
+    if parts.len() != 2 || !valid_repo_part(parts[0]) || !valid_repo_part(parts[1]) {
+        fail Failure { message: message }
+    }
+    let owner = parts[0]
+    let name = parts[1]
+    let cleaned = if name.ends_with(".git") {
+        name[0..name.len() - 4].clone()
+    } else {
+        name.clone()
+    }
+    "$owner/$cleaned"
+}
+
+/// Fetch a pull request JSON object, printing gh's error output to stderr on failure.
+pub fn gh_pull(
+    repo: str,
+    number: str,
+) -> Option<str> needs { std.sys.Process, std.sys.Stdio } {
+    let out = match kata.runner.capture([
+        "gh",
+        "api",
+        "--hostname",
+        "github.com",
+        "repos/$repo/pulls/$number",
+    ]) {
+        .Ok(out) => out,
+        .Err(_) => return .None,
+    }
+    if !kata.runner.is_success(out.exit) || out.timed_out {
+        if !out.stderr.is_empty() {
+            std.sys.Stdio.write_err_bytes(std.bytes.of_str(out.stderr)) catch {
+                std.sys.IoError { .. } => return .None,
+            }
+        }
+        return .None
+    }
+    let valid = match kata.runner.capture(
+        ["jq", "-e", "type == \"object\""],
+        .{ stdin: .Some(out.stdout.clone()) },
+    ) {
+        .Ok(check) => kata.runner.is_success(check.exit) && !check.timed_out,
+        .Err(_) => false,
+    }
+    if valid {
+        .Some(chomp(out.stdout))
+    } else {
+        .None
+    }
+}
+
+/// The worktree path that has `branch` checked out, or empty text when none does.
+pub fn worktree_of(
+    dir: str,
+    branch: str,
+) -> str needs { std.sys.Process } fails { Failure } {
+    let out = match kata.runner.check([
+        "git",
+        "-C",
+        dir.clone(),
+        "worktree",
+        "list",
+        "--porcelain",
+    ]) {
+        .Ok(out) => out,
+        .Err(e) => fail Failure { message: kata.runner.describe(e) },
+    }
+    let found = ""
+    let current = ""
+    let wanted = "branch refs/heads/$branch"
+    for line in out.stdout.lines() {
+        if line.starts_with("worktree ") {
+            current = line[9..line.len()].clone()
+        } else if line == wanted {
+            found = current.clone()
+        }
+    }
+    found
+}
+
+/// Origin's default branch name.
+pub fn default_branch() -> str needs { std.sys.Process } fails { Failure } {
+    let message = "origin has no default branch. Push the initial project before starting work."
+    let out = match kata.runner.capture(["git", "ls-remote", "--symref", "origin", "HEAD"]) {
+        .Ok(out) => out,
+        .Err(e) => fail Failure { message: kata.runner.describe(e) },
+    }
+    if !kata.runner.is_success(out.exit) || out.timed_out {
+        if out.stderr.is_empty() {
+            fail Failure { message: message }
+        }
+        fail Failure { message: chomp(out.stderr) }
+    }
+    let lines = out.stdout.lines()
+    if lines.len() < 2 {
+        fail Failure { message: message }
+    }
+    let words = lines[0].split_whitespace()
+    if words.len() != 3 || words[0] != "ref:" || words[2] != "HEAD" ||
+        !words[1].starts_with("refs/heads/") {
+        fail Failure { message: message }
+    }
+    let branch = words[1]["refs/heads/".len()..words[1].len()].clone()
+    if branch.is_empty() {
+        fail Failure { message: message }
+    }
+    branch
+}
+
+/// Acquire the worktree's project lock, waiting up to 300 seconds.
+pub fn worktree_lock(
+    dir: str,
+) -> std.os.Fd needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Failure } {
+    let lock_path = match kata.runner.check([
+        "git",
+        "-C",
+        dir.clone(),
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "project.lock",
+    ]) {
+        .Ok(out) => chomp(out.stdout),
+        .Err(_) => fail Failure { message: "Could not read the worktree at $dir." },
+    }
+    let fd = std.sys.Fs.open(lock_path, std.sys.OpenHow.ReadWriteCreate) catch {
+        std.sys.IoError { .. } => fail Failure { message: "Could not open lock file $lock_path." },
+    }
+    let deadline = std.sys.Clock.now() + 300 * 1_000_000_000
+    loop {
+        let blocked = false
+        let failed = false
+        let _ = std.sys.Fs.lock(fd, std.os.FlockMode.ExclusiveNonBlocking) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .WouldBlock {
+                    blocked = true
+                } else {
+                    failed = true
+                }
+            },
+        }
+        if failed {
+            std.sys.Fs.close_quiet(move fd)
+            fail Failure { message: "Could not lock $lock_path." }
+        }
+        if !blocked {
+            break
+        }
+        if std.sys.Clock.now() >= deadline {
+            std.sys.Fs.close_quiet(move fd)
+            fail Failure {
+                message: "Another kata or project command is still preparing this worktree; run this again when it finishes.",
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    fd
+}
+
+/// Release the worktree lock acquired by `worktree_lock`.
+pub fn worktree_unlock(move fd: std.os.Fd) needs { std.sys.Fs } {
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// Fail when a Git rebase is in progress.
+pub fn rebase_guard() needs { std.sys.Process, std.sys.Fs } fails { Failure } {
+    for state in ["rebase-merge", "rebase-apply"] {
+        let state_path = match kata.runner.check([
+            "git",
+            "rev-parse",
+            "--git-path",
+            state.clone(),
+        ]) {
+            .Ok(out) => chomp(out.stdout),
+            .Err(e) => fail Failure { message: kata.runner.describe(e) },
+        }
+        let is_dir = try {
+            let stat = std.sys.Fs.stat(state_path)?
+            stat.kind is std.sys.FileKind.Dir
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !is_dir {
+            continue
+        }
+        let head = std.sys.Fs.read_text("$state_path/head-name") catch {
+            std.sys.IoError { .. } => "this branch",
+            std.Malformed { .. } => "this branch",
+        }
+        let branch = if head.starts_with("refs/heads/") {
+            head["refs/heads/".len()..head.len()].clone()
+        } else {
+            head
+        }
+        let name = if branch.is_empty() { "this branch" } else { branch }
+        fail Failure {
+            message: "A rebase is in progress on $name: finish it with git rebase --continue or undo it with git rebase --abort, then re-run.",
+        }
+    }
+}
+
+/// The content hash used to compare commits by patch.
+pub fn patch_key(
+    dir: str,
+    commit: str,
+) -> Option<str> needs { std.sys.Process } {
+    let diff = match kata.runner.check([
+        "git",
+        "-C",
+        dir.clone(),
+        "diff-tree",
+        "-p",
+        "--unified=0",
+        "--binary",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "--full-index",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-commit-id",
+        "-r",
+        "--root",
+        commit.clone(),
+    ]) {
+        .Ok(out) => out,
+        .Err(_) => return .None,
+    }
+    let raw = chomp(diff.stdout)
+    let filtered = ""
+    if raw.is_empty() {
+        filtered.push("\n")
+    } else {
+        for line in raw.lines() {
+            if line.starts_with("index ") || line.starts_with("@@ ") || line.starts_with(" ") {
+                continue
+            }
+            filtered.push(line)
+            filtered.push("\n")
+        }
+    }
+    let hashed = match kata.runner.check(
+        ["git", "-C", dir.clone(), "hash-object", "--stdin"],
+        .{ stdin: .Some(filtered) },
+    ) {
+        .Ok(out) => out,
+        .Err(_) => return .None,
+    }
+    .Some(chomp(hashed.stdout))
+}
+
+/// Commits in `tip` not in `upstream` that have no patch-identical commit in `upstream`.
+pub fn commits_without_patch(
+    dir: str,
+    upstream: str,
+    tip: str,
+) -> Option<str> needs { std.sys.Process } {
+    if upstream == tip {
+        return .Some("")
+    }
+    let merges = match kata.runner.check([
+        "git",
+        "-C",
+        dir.clone(),
+        "log",
+        "--merges",
+        "--format=  %h %s",
+        "$upstream..$tip",
+    ]) {
+        .Ok(out) => out,
+        .Err(_) => return .None,
+    }
+    let present_list = match kata.runner.check([
+        "git",
+        "-C",
+        dir.clone(),
+        "rev-list",
+        "--no-merges",
+        "$tip..$upstream",
+    ]) {
+        .Ok(out) => out,
+        .Err(_) => return .None,
+    }
+    let candidates = match kata.runner.check([
+        "git",
+        "-C",
+        dir.clone(),
+        "rev-list",
+        "--no-merges",
+        "$upstream..$tip",
+    ]) {
+        .Ok(out) => out,
+        .Err(_) => return .None,
+    }
+    let lines: Vec<str> = []
+    let merge_text = chomp(merges.stdout)
+    if !merge_text.is_empty() {
+        lines.push(merge_text)
+    }
+    let present: Map<str, u64> = Map.new()
+    for commit in present_list.stdout.lines() {
+        if commit.is_empty() {
+            continue
+        }
+        let key = match patch_key(dir, commit) {
+            .Some(key) => key,
+            .None => return .None,
+        }
+        let count = present.lookup(key) ?? 0
+        present.insert(move key, count + 1)
+    }
+    for commit in candidates.stdout.lines() {
+        if commit.is_empty() {
+            continue
+        }
+        let key = match patch_key(dir, commit) {
+            .Some(key) => key,
+            .None => return .None,
+        }
+        let count = present.lookup(key) ?? 0
+        if count > 0 {
+            present.insert(move key, count - 1)
+        } else {
+            let shown = match kata.runner.check([
+                "git",
+                "-C",
+                dir.clone(),
+                "show",
+                "-s",
+                "--format=  %h %s",
+                commit.clone(),
+            ]) {
+                .Ok(out) => out,
+                .Err(_) => return .None,
+            }
+            lines.push(chomp(shown.stdout))
+        }
+    }
+    .Some(std.text.join(lines, "\n"))
+}
+
+/// Commits in `tip` that `sha` lacks, comparing patches.
+pub fn commits_lacking(
+    dir: str,
+    tip: str,
+    sha: str,
+) -> Option<str> needs { std.sys.Process } {
+    commits_without_patch(dir, sha, tip)
+}
