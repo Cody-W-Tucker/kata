@@ -53,10 +53,44 @@ pub fn compare_ref(value: str) -> str needs { std.sys.Process } fails { Failure 
     chomp(out.stdout)
 }
 
+priv fn segment_text(bytes: std.bytes.Bytes, from: u64, to: u64) -> Option<str> {
+    try {
+        .Some(bytes.to_str_range(from, to)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn segment_starts_with(
+    bytes: std.bytes.Bytes,
+    from: u64,
+    to: u64,
+    prefix: str,
+) -> bool {
+    if to < from || to - from < prefix.len() {
+        return false
+    }
+    for i in 0..prefix.len() {
+        if bytes.byte(from + i) != prefix.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn segment_equals(
+    bytes: std.bytes.Bytes,
+    from: u64,
+    to: u64,
+    text: str,
+) -> bool {
+    to >= from && to - from == text.len() && segment_starts_with(bytes, from, to, text)
+}
+
 /// The primary checkout path.
 pub fn primary() -> str needs { std.sys.Process } fails { Failure } {
     let message = "Run this inside a Git working copy."
-    let out = match kata.runner.capture([
+    let out = match kata.runner.capture_bytes([
         "git",
         "worktree",
         "list",
@@ -69,19 +103,18 @@ pub fn primary() -> str needs { std.sys.Process } fails { Failure } {
     if !kata.runner.is_success(out.exit) || out.timed_out {
         fail Failure { message: message }
     }
-    let text = out.stdout
+    let bytes = std.bytes.Bytes.from_vec(out.stdout)
     let at = 0
-    while at < text.len() && text.byte(at) != 0 {
+    while at < bytes.len() && bytes.byte(at) != 0 {
         at += 1
     }
-    if at >= text.len() {
+    if at >= bytes.len() {
         fail Failure { message: message }
     }
-    let entry = text[0..at].clone()
-    if entry.starts_with("worktree ") {
-        entry[9..entry.len()].clone()
-    } else {
-        entry
+    let from = if segment_starts_with(bytes, 0, at, "worktree ") { 9 } else { 0 }
+    match segment_text(bytes, from, at) {
+        .Some(path) => path,
+        .None => fail Failure { message: "The worktree path is not valid UTF-8 text." },
     }
 }
 
@@ -185,7 +218,7 @@ pub fn worktree_of(
     dir: str,
     branch: str,
 ) -> str needs { std.sys.Process } fails { Failure } {
-    let out = match kata.runner.check([
+    let out = match kata.runner.check_bytes([
         "git",
         "-C",
         dir.clone(),
@@ -196,15 +229,30 @@ pub fn worktree_of(
         .Ok(out) => out,
         .Err(e) => fail Failure { message: kata.runner.describe(e) },
     }
+    let bytes = std.bytes.Bytes.from_vec(out.stdout)
     let found = ""
-    let current = ""
+    let current_from = 0
+    let current_to = 0
     let wanted = "branch refs/heads/$branch"
-    for line in out.stdout.lines() {
-        if line.starts_with("worktree ") {
-            current = line[9..line.len()].clone()
-        } else if line == wanted {
-            found = current.clone()
+    let at = 0
+    while at <= bytes.len() {
+        let line_end = at
+        while line_end < bytes.len() && bytes.byte(line_end) != 10 {
+            line_end += 1
         }
+        if segment_starts_with(bytes, at, line_end, "worktree ") {
+            current_from = at + 9
+            current_to = line_end
+        } else if segment_equals(bytes, at, line_end, wanted) {
+            match segment_text(bytes, current_from, current_to) {
+                .Some(path) => found = path,
+                .None => fail Failure { message: "The worktree path is not valid UTF-8 text." },
+            }
+        }
+        if line_end >= bytes.len() {
+            break
+        }
+        at = line_end + 1
     }
     found
 }
@@ -242,7 +290,7 @@ pub fn default_branch() -> str needs { std.sys.Process } fails { Failure } {
 pub fn worktree_lock(
     dir: str,
 ) -> std.os.Fd needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Failure } {
-    let lock_path = match kata.runner.check([
+    let lock_path = match kata.runner.check_bytes([
         "git",
         "-C",
         dir.clone(),
@@ -251,7 +299,17 @@ pub fn worktree_lock(
         "--git-path",
         "project.lock",
     ]) {
-        .Ok(out) => chomp(out.stdout),
+        .Ok(out) => {
+            let bytes = std.bytes.Bytes.from_vec(out.stdout)
+            let end = bytes.len()
+            while end > 0 && bytes.byte(end - 1) == 10 {
+                end -= 1
+            }
+            match segment_text(bytes, 0, end) {
+                .Some(path) => path,
+                .None => fail Failure { message: "Could not read the worktree at $dir." },
+            }
+        },
         .Err(_) => fail Failure { message: "Could not read the worktree at $dir." },
     }
     let fd = std.sys.Fs.open(lock_path, std.sys.OpenHow.ReadWriteCreate) catch {
@@ -336,7 +394,7 @@ pub fn patch_key(
     dir: str,
     commit: str,
 ) -> Option<str> needs { std.sys.Process } {
-    let diff = match kata.runner.check([
+    let diff = match kata.runner.check_bytes([
         "git",
         "-C",
         dir.clone(),
@@ -358,27 +416,47 @@ pub fn patch_key(
         .Ok(out) => out,
         .Err(_) => return .None,
     }
-    let raw = chomp(diff.stdout)
-    let filtered = ""
-    if raw.is_empty() {
-        filtered.push("\n")
+    let raw = std.bytes.Bytes.from_vec(diff.stdout)
+    let end = raw.len()
+    while end > 0 && raw.byte(end - 1) == 10 {
+        end -= 1
+    }
+    raw.truncate(end)
+    let filtered = std.bytes.Bytes.new()
+    if end == 0 {
+        filtered.push_byte(10)
     } else {
-        for line in raw.lines() {
-            if line.starts_with("index ") || line.starts_with("@@ ") || line.starts_with(" ") {
-                continue
+        let line_start = 0
+        while line_start < end {
+            let line_end = line_start
+            while line_end < end && raw.byte(line_end) != 10 {
+                line_end += 1
             }
-            filtered.push(line)
-            filtered.push("\n")
+            if !segment_starts_with(raw, line_start, line_end, "index ") &&
+                !segment_starts_with(raw, line_start, line_end, "@@ ") &&
+                !segment_starts_with(raw, line_start, line_end, " ") {
+                filtered.push_bytes(raw.view_range(line_start, line_end))
+                filtered.push_byte(10)
+            }
+            line_start = line_end + 1
         }
     }
-    let hashed = match kata.runner.check(
+    let hashed = match kata.runner.check_bytes(
         ["git", "-C", dir.clone(), "hash-object", "--stdin"],
-        .{ stdin: .Some(filtered) },
+        .{ stdin: .Some(filtered.into_vec()) },
     ) {
         .Ok(out) => out,
         .Err(_) => return .None,
     }
-    .Some(chomp(hashed.stdout))
+    let hashed_bytes = std.bytes.Bytes.from_vec(hashed.stdout)
+    let hash_end = hashed_bytes.len()
+    while hash_end > 0 && hashed_bytes.byte(hash_end - 1) == 10 {
+        hash_end -= 1
+    }
+    match segment_text(hashed_bytes, 0, hash_end) {
+        .Some(hash) => .Some(hash),
+        .None => .None,
+    }
 }
 
 /// Commits in `tip` not in `upstream` that have no patch-identical commit in `upstream`.

@@ -18,12 +18,31 @@ pub struct Completed {
     pub timed_out: bool,
 }
 
+/// What a captured child produced as raw bytes and how it ended.
+pub struct CompletedBytes {
+    pub exit: std.sys.Exit,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub timed_out: bool,
+}
+
+/// How to run a child process with raw byte standard input.
+pub struct BytesOptions {
+    /// Working directory; the current directory when absent.
+    pub cwd: Option<str> = .None,
+    /// Bytes fed to the child's standard input.
+    pub stdin: Option<Vec<u8>> = .None,
+    /// Wall-clock limit in milliseconds; 0 or absent means no timeout.
+    pub timeout_ms: Option<u64> = .None,
+}
+
 /// A child process could not be run or handled.
 pub enum Error {
     EmptyArgv,
     Spawn { argv: Vec<str>, cause: std.sys.IoError },
     Stdin { argv: Vec<str>, cause: std.sys.IoError },
     Nonzero { argv: Vec<str>, result: Completed },
+    NonzeroBytes { argv: Vec<str>, result: CompletedBytes },
 }
 
 priv fn clone_argv(argv: [str]) -> Vec<str> {
@@ -50,21 +69,14 @@ priv fn build_command(argv: [str], options: Options) -> std.sys.Command {
     cmd
 }
 
-/// Run `argv` without a shell and capture its standard output and error.
-/// A nonzero exit is returned in `Completed.exit`, not as an error.
-pub fn capture(
+priv fn run_piped(
     argv: [str],
-    options: Options = .{},
-) -> Result<Completed, Error> needs { std.sys.Process } {
-    if argv.is_empty() {
-        return .Err(.EmptyArgv)
-    }
-    let cmd = build_command(argv, options)
-    if options.stdin is .Some(text) {
+    cmd: std.sys.Command,
+    input: std.bytes.Bytes,
+) -> Result<CompletedBytes, Error> needs { std.sys.Process } {
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
             e => return .Err(.Spawn { argv: clone_argv(argv), cause: e }),
         }
-        let input = std.bytes.Bytes.from_vec(std.bytes.of_str(text))
         let chunk: u64 = 8192
         let sent: u64 = 0
         let stdin_done = input.len() == 0
@@ -138,13 +150,37 @@ pub fn capture(
         let out = child.close() catch {
             e => return .Err(.Spawn { argv: clone_argv(argv), cause: e }),
         }
-        let stdout_text = stdout_buf.into_str_lossy()
-        let stderr_text = stderr_buf.into_str_lossy()
-        return .Ok(Completed {
+        stdout_buf.push_bytes(std.bytes.Bytes.from_vec(std.bytes.of_str(out.stdout)).view_of())
+        stderr_buf.push_bytes(std.bytes.Bytes.from_vec(std.bytes.of_str(out.stderr)).view_of())
+        .Ok(CompletedBytes {
             exit: out.status,
-            stdout: "$stdout_text${out.stdout}",
-            stderr: "$stderr_text${out.stderr}",
+            stdout: stdout_buf.into_vec(),
+            stderr: stderr_buf.into_vec(),
             timed_out: out.timed_out,
+        })
+}
+
+/// Run `argv` without a shell and capture its standard output and error.
+/// A nonzero exit is returned in `Completed.exit`, not as an error.
+pub fn capture(
+    argv: [str],
+    options: Options = .{},
+) -> Result<Completed, Error> needs { std.sys.Process } {
+    if argv.is_empty() {
+        return .Err(.EmptyArgv)
+    }
+    let cmd = build_command(argv, options)
+    if options.stdin is .Some(text) {
+        let input = std.bytes.Bytes.from_vec(std.bytes.of_str(text))
+        let done = match run_piped(argv, cmd, input) {
+            .Ok(done) => done,
+            .Err(e) => return .Err(e),
+        }
+        return .Ok(Completed {
+            exit: done.exit,
+            stdout: std.sys.decode_utf8_lossy(done.stdout),
+            stderr: std.sys.decode_utf8_lossy(done.stderr),
+            timed_out: done.timed_out,
         })
     }
     let out = std.sys.Process.run_status(cmd) catch {
@@ -171,6 +207,56 @@ pub fn check(
         .Ok(completed)
     } else {
         .Err(.Nonzero { argv: clone_argv(argv), result: completed })
+    }
+}
+
+/// Run `argv` without a shell and capture its raw output bytes.
+/// A nonzero exit is returned in `CompletedBytes.exit`, not as an error.
+pub fn capture_bytes(
+    argv: [str],
+    options: BytesOptions = .{},
+) -> Result<CompletedBytes, Error> needs { std.sys.Process } {
+    if argv.is_empty() {
+        return .Err(.EmptyArgv)
+    }
+    let cmd = build_command(argv, Options {
+        cwd: options.cwd.clone(),
+        stdin: .None,
+        timeout_ms: options.timeout_ms,
+    })
+    if options.stdin is .Some(bytes) {
+        return run_piped(argv, cmd, std.bytes.Bytes.from_vec(bytes.clone()))
+    }
+    let out = std.sys.run_bytes(cmd, 0) catch {
+        e => return .Err(.Spawn { argv: clone_argv(argv), cause: e }),
+    }
+    if out.truncated {
+        return .Err(.Spawn {
+            argv: clone_argv(argv),
+            cause: std.sys.io(.Other { code: 0 }, argv[0].clone()),
+        })
+    }
+    .Ok(CompletedBytes {
+        exit: out.status,
+        stdout: out.stdout,
+        stderr: out.stderr,
+        timed_out: out.timed_out,
+    })
+}
+
+/// Run `argv` without a shell and require a zero exit code, capturing raw bytes.
+pub fn check_bytes(
+    argv: [str],
+    options: BytesOptions = .{},
+) -> Result<CompletedBytes, Error> needs { std.sys.Process } {
+    let completed = match capture_bytes(argv, options) {
+        .Ok(completed) => completed,
+        .Err(e) => return .Err(e),
+    }
+    if is_success(completed.exit) && !completed.timed_out {
+        .Ok(completed)
+    } else {
+        .Err(.NonzeroBytes { argv: clone_argv(argv), result: completed })
     }
 }
 
@@ -255,6 +341,16 @@ pub fn describe(error: Error) -> str {
             let name = command_name(argv)
             let label = status_label(result.exit)
             let detail = result.stderr.trim()
+            if detail.is_empty() {
+                "$name failed ($label)"
+            } else {
+                "$name failed ($label): $detail"
+            }
+        },
+        .NonzeroBytes { argv, result } => {
+            let name = command_name(argv)
+            let label = status_label(result.exit)
+            let detail = std.sys.decode_utf8_lossy(result.stderr).trim()
             if detail.is_empty() {
                 "$name failed ($label)"
             } else {
