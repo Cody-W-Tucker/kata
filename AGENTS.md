@@ -4,6 +4,9 @@ This project started from Kiwari's `shell` template.
 
 ## Map and needs
 
+Read the [manual](docs/src/index.md) for how commands fit together.
+The No Mistakes document step owns `docs/src/`, including the first page, unless the person explicitly asks you to edit pages yourself.
+
 The code is the map: `git grep` and the language server's references show what calls what.
 Run these tools by hand: `kiwari unused` reports code only for Python, Go and JavaScript.
 

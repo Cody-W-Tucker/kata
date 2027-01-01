@@ -134,6 +134,11 @@
 
           checks = {
             inherit kata;
+            docs = pkgs.runCommandLocal "docs" { } ''
+              cd ${self}
+              ${inputs.kiwari.packages.${system}.kiwari}/bin/kiwari docs check
+              touch $out
+            '';
             kiwari = pkgs.runCommandLocal "kiwari-lint" { } ''
               cd ${self}
               ${inputs.kiwari.packages.${system}.lint}/bin/lint
