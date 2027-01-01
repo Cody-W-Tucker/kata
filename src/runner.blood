@@ -64,19 +64,84 @@ pub fn capture(
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
             e => return .Err(.Spawn { argv: clone_argv(argv), cause: e }),
         }
-        child.write_all(std.bytes.of_str(text)) catch {
-            e => {
-                child.abort()
-                return .Err(.Stdin { argv: clone_argv(argv), cause: e })
-            },
+        let input = std.bytes.Bytes.from_vec(std.bytes.of_str(text))
+        let chunk: u64 = 8192
+        let sent: u64 = 0
+        let stdin_done = input.len() == 0
+        if stdin_done {
+            child.close_stdin()
+        }
+        let stdout_buf = std.bytes.Bytes.new()
+        let stderr_buf = std.bytes.Bytes.new()
+        let stdout_eof = false
+        let stderr_eof = false
+        while !stdout_eof || !stderr_eof {
+            if !stdin_done {
+                let end = if sent + chunk > input.len() { input.len() } else { sent + chunk }
+                let written = child.write_some(input.view_range(sent, end)) catch {
+                    e => {
+                        if e.kind is .BrokenPipe {
+                            chunk + 1
+                        } else {
+                            child.abort()
+                            return .Err(.Stdin { argv: clone_argv(argv), cause: e })
+                        }
+                    },
+                }
+                if written == chunk + 1 {
+                    stdin_done = true
+                    child.close_stdin()
+                } else {
+                    sent += written
+                    if sent >= input.len() {
+                        stdin_done = true
+                        child.close_stdin()
+                    }
+                }
+            }
+            if !stdout_eof {
+                let got = child.read_stdout_within(mut stdout_buf, 5_000_000) catch {
+                    e => {
+                        if e.kind is .TimedOut || std.sys.IoKind.is_interrupted(e.kind) {
+                            1
+                        } else {
+                            child.abort()
+                            return .Err(.Spawn { argv: clone_argv(argv), cause: e })
+                        }
+                    },
+                }
+                if got == 0 {
+                    stdout_eof = true
+                }
+            }
+            if !stderr_eof {
+                let got = child.read_stderr_within(mut stderr_buf, 5_000_000) catch {
+                    e => {
+                        if e.kind is .TimedOut || std.sys.IoKind.is_interrupted(e.kind) {
+                            1
+                        } else {
+                            child.abort()
+                            return .Err(.Spawn { argv: clone_argv(argv), cause: e })
+                        }
+                    },
+                }
+                if got == 0 {
+                    stderr_eof = true
+                }
+            }
+        }
+        if !stdin_done {
+            child.close_stdin()
         }
         let out = child.close() catch {
             e => return .Err(.Spawn { argv: clone_argv(argv), cause: e }),
         }
+        let stdout_text = stdout_buf.into_str_lossy()
+        let stderr_text = stderr_buf.into_str_lossy()
         return .Ok(Completed {
             exit: out.status,
-            stdout: out.stdout,
-            stderr: out.stderr,
+            stdout: "$stdout_text${out.stdout}",
+            stderr: "$stderr_text${out.stderr}",
             timed_out: out.timed_out,
         })
     }
