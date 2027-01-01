@@ -73,28 +73,8 @@ priv fn guide(args: [str]) -> u8 needs {
     }
 }
 
-priv fn delegate(
-    command: str,
-    rest: [str],
-) -> u8 needs { std.sys.Env, std.sys.Process } fails { kata.common.Failure } {
-    let bash = match std.sys.Env.var("KATA_LEGACY_BASH") {
-        .Some(path) => path,
-        .None => fail kata.common.Failure {
-            message: "KATA_LEGACY_BASH is not set, so the legacy command cannot run.",
-        },
-    }
-    let argv: Vec<str> = [bash, command.clone()]
-    for arg in rest {
-        argv.push(arg.clone())
-    }
-    let exit = match kata.runner.inherit(argv.view_of()) {
-        .Ok(exit) => exit,
-        .Err(e) => fail kata.common.Failure { message: kata.runner.describe(e) },
-    }
-    kata.runner.exit_code(exit)
-}
-
 priv fn dispatch(args: [str]) -> u8 needs {
+    std.sys.Clock,
     std.sys.Env,
     std.sys.Fs,
     std.sys.Process,
@@ -115,12 +95,60 @@ priv fn dispatch(args: [str]) -> u8 needs {
                 guide(rest)?
             }
         },
-        "start" | "stack" | "epic" | "submit" | "status" | "land" | "remove" => {
+        "start" => {
             if !rest.is_empty() && (rest[0] == "--help" || rest[0] == "-h") {
                 out("${kata.common.usage(command)}\n")?
                 0
             } else {
-                delegate(command, rest)?
+                kata_start(rest)?
+            }
+        },
+        "stack" => {
+            if !rest.is_empty() && (rest[0] == "--help" || rest[0] == "-h") {
+                out("${kata.common.usage(command)}\n")?
+                0
+            } else {
+                stack(rest)?
+            }
+        },
+        "epic" => {
+            if !rest.is_empty() && (rest[0] == "--help" || rest[0] == "-h") {
+                out("${kata.common.usage(command)}\n")?
+                0
+            } else {
+                epic(rest)?
+            }
+        },
+        "submit" => {
+            if !rest.is_empty() && (rest[0] == "--help" || rest[0] == "-h") {
+                out("${kata.common.usage(command)}\n")?
+                0
+            } else {
+                kata_submit(rest)?
+            }
+        },
+        "status" => {
+            if !rest.is_empty() && (rest[0] == "--help" || rest[0] == "-h") {
+                out("${kata.common.usage(command)}\n")?
+                0
+            } else {
+                status(rest)?
+            }
+        },
+        "land" => {
+            if !rest.is_empty() && (rest[0] == "--help" || rest[0] == "-h") {
+                out("${kata.common.usage(command)}\n")?
+                0
+            } else {
+                kata_land(rest)?
+            }
+        },
+        "remove" => {
+            if !rest.is_empty() && (rest[0] == "--help" || rest[0] == "-h") {
+                out("${kata.common.usage(command)}\n")?
+                0
+            } else {
+                kata_remove(rest)?
             }
         },
         "help" | "--help" | "-h" => {
@@ -136,6 +164,7 @@ priv fn dispatch(args: [str]) -> u8 needs {
 
 /// Run the kata command line.
 pub fn main() -> u8 needs {
+    std.sys.Clock,
     std.sys.Env,
     std.sys.Fs,
     std.sys.Process,

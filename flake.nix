@@ -64,9 +64,6 @@
             pkgs.util-linux
             pkgs.worktrunk
           ];
-          legacy = pkgs.callPackage ./package.nix {
-            inherit (inputs.kiwari.packages.${system}) kiwari;
-          };
           kata = pkgs.stdenvNoCC.mkDerivation {
             pname = "kata";
             version = "0.1.0";
@@ -80,7 +77,6 @@
             KATA_OUT = builtins.placeholder "out";
             KATA_GUIDES = "${self}/skills/kata";
             KATA_RUNTIME_PATH = lib.makeBinPath runtimeInputs;
-            KATA_LEGACY_BASH = "${legacy}/bin/kata";
             inherit buildPhase;
             dontInstall = true;
             meta = {
@@ -166,7 +162,6 @@
 
             env = {
               KATA_GUIDES = "${./skills/kata}";
-              KATA_LEGACY_BASH = "${legacy}/bin/kata";
             };
 
             shellHook = ''

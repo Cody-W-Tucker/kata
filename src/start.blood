@@ -1,0 +1,636 @@
+namespace kata
+
+priv fn kata_start_out(
+    text: str,
+) needs { std.sys.Stdio } fails { kata.common.Failure } {
+    std.sys.Stdio.write_out(std.bytes.of_str(text)) catch {
+        std.sys.IoError { .. } => fail kata.common.Failure {
+            message: "Could not write to standard output.",
+        },
+    }
+}
+
+priv fn kata_start_err_raw(text: str) -> bool needs { std.sys.Stdio } {
+    if text.is_empty() {
+        return true
+    }
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str(text)) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    true
+}
+
+priv fn kata_start_warn(message: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+}
+
+priv fn kata_start_line(
+    text: str,
+) needs { std.sys.Stdio } fails { kata.common.Failure } {
+    kata_start_out("$text\n")?
+}
+
+priv fn kata_start_ok(out: kata.runner.Completed) -> bool {
+    kata.runner.is_success(out.exit) && !out.timed_out
+}
+
+priv fn kata_start_run(
+    argv: [str],
+    options: kata.runner.Options = .{},
+) -> kata.runner.Completed needs {
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kata.common.Failure } {
+    let out = match kata.runner.capture(argv, options) {
+        .Ok(out) => out,
+        .Err(e) => fail kata.common.Failure { message: kata.runner.describe(e) },
+    }
+    kata_start_err_raw(out.stderr)
+    out
+}
+
+priv fn kata_start_live(
+    argv: [str],
+    options: kata.runner.Options = .{},
+) -> std.sys.Exit needs { std.sys.Process, std.sys.Stdio } {
+    match kata.runner.inherit(argv, options.cwd) {
+        .Ok(exit) => exit,
+        .Err(e) => {
+            kata_start_warn(kata.runner.describe(e))
+            std.sys.Process.exit(127)
+            .Unknown
+        },
+    }
+}
+
+pub fn kata_start(args: [str]) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kata.common.Failure } {
+    let project_owner = std.sys.Env.var("PROJECT_OWNER") ?? ""
+    if !project_owner.is_empty() && !kata_start_valid_owner(project_owner) {
+        kata.common.error("PROJECT_OWNER must be a short agent or person label.")?
+    }
+    let from = ""
+    let from_given = false
+    let epic = ""
+    let epic_given = false
+    let positional: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "--from" {
+            i += 1
+            if i >= args.len() {
+                kata.common.error(kata.common.usage("start"))?
+            }
+            if from_given {
+                kata.common.error(kata.common.usage("start"))?
+            }
+            from = args[i].clone()
+            from_given = true
+        } else if arg == "--epic" {
+            i += 1
+            if i >= args.len() {
+                kata.common.error(kata.common.usage("start"))?
+            }
+            if epic_given {
+                kata.common.error(kata.common.usage("start"))?
+            }
+            epic = args[i].clone()
+            epic_given = true
+        } else if arg.starts_with("-") {
+            kata.common.error(kata.common.usage("start"))?
+        } else {
+            positional.push(arg.clone())
+        }
+        i += 1
+    }
+    if positional.len() < 1 || positional.len() > 2 {
+        kata.common.error(kata.common.usage("start"))?
+    }
+    let primary = kata.common.primary()?
+    if epic_given {
+        if from_given {
+            kata.common.error("Use either --from or --epic, not both.")?
+        }
+        let task = positional[0].clone()
+        epic_check_name(epic)?
+        if !kata_start_valid_task(task) {
+            kata.common.error("Use a lowercase-hyphenated task name, such as api-docs.")?
+        }
+        let branch = "task/$epic/$task"
+        let check = kata_start_run(["git", "check-ref-format", "refs/heads/$branch"])?
+        if !kata_start_ok(check) {
+            kata.common.error("Use a valid branch name.")?
+        }
+        let ref = "refs/heads/epic/$epic"
+        let ls = kata_start_run(["git", "ls-remote", "origin", ref.clone()])?
+        if !kata_start_ok(ls) {
+            kata.common.error("Could not read origin's epic/$epic.")?
+        }
+        let remote = kata_start_exact_remote_ref(ls.stdout, ref)
+        if remote.is_empty() {
+            kata.common.error("Integration branch epic/$epic does not exist on origin. Start it with: kata epic start $epic")?
+        }
+        let fetch_ref = "refs/heads/epic/$epic:refs/remotes/origin/epic/$epic"
+        let fetch = kata_start_run(["git", "fetch", "-q", "origin", fetch_ref])?
+        if !kata_start_ok(fetch) {
+            kata.common.error("Could not fetch origin's epic/$epic.")?
+        }
+        let directory = if positional.len() > 1 { positional[1].clone() } else { "" }
+        let labels: Vec<(str, str)> = [("projectSprint", epic.clone())]
+        return kata_start_worktree_record(primary, branch, "origin/epic/$epic", directory, labels)?
+    }
+    let branch = positional[0].clone()
+    if branch.starts_with("-") {
+        kata.common.error("Use a valid branch name.")?
+    }
+    let check = kata_start_run(["git", "check-ref-format", "refs/heads/$branch"])?
+    if !kata_start_ok(check) {
+        kata.common.error("Use a valid branch name.")?
+    }
+    epic_refuse_sprint(branch)?
+    if from_given {
+        if from.starts_with("-") {
+            kata.common.error("Use a valid base branch name.")?
+        }
+        let check_from = kata_start_run(["git", "check-ref-format", "refs/heads/$from"])?
+        if !kata_start_ok(check_from) {
+            kata.common.error("Use a valid base branch name.")?
+        }
+        epic_refuse_sprint(from)?
+        if from == branch {
+            kata.common.error("Use a layer branch name distinct from $from.")?
+        }
+        let show = kata_start_run(["git", "show-ref", "--verify", "--quiet", "refs/heads/$from"])?
+        if !kata_start_ok(show) {
+            kata.common.error("Local branch $from does not exist.")?
+        }
+        let rev_run = kata_start_run(["git", "rev-parse", "refs/heads/$from"])?
+        if !kata_start_ok(rev_run) {
+            std.sys.Process.exit(kata.runner.exit_code(rev_run.exit))
+        }
+        let rev = kata.common.chomp(rev_run.stdout)
+        let directory = if positional.len() > 1 { positional[1].clone() } else { "" }
+        let labels: Vec<(str, str)> = [
+            ("projectStackParent", from.clone()),
+            ("projectStackBase", rev),
+        ]
+        let status = kata_start_worktree_record(primary, branch, from, directory, labels)?
+        if status != 0 {
+            return status
+        }
+        stack_started(branch)?
+        return 0
+    }
+    let base = kata.common.default_branch()?
+    if base == branch {
+        kata.common.error("Use a feature branch, not origin's default branch.")?
+    }
+    let fetch = kata_start_live(["git", "fetch", "origin", "refs/heads/$base:refs/remotes/origin/$base"])
+    if !kata.runner.is_success(fetch) {
+        return kata.runner.exit_code(fetch)
+    }
+    let rev_run = kata_start_run(["git", "rev-parse", "refs/remotes/origin/$base"])?
+    if !kata_start_ok(rev_run) {
+        return kata.runner.exit_code(rev_run.exit)
+    }
+    let rev = kata.common.chomp(rev_run.stdout)
+    let directory = if positional.len() > 1 { positional[1].clone() } else { "" }
+    let labels: Vec<(str, str)> = [("projectStackBase", rev)]
+    return kata_start_worktree_record(primary, branch, "origin/$base", directory, labels)?
+}
+
+pub fn kata_start_worktree(
+    primary: str,
+    branch: str,
+    base: str,
+    directory: str = "",
+) -> u8 needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kata.common.Failure } {
+    let existed = kata_start_ref_exists(".", branch)
+    let args: Vec<str> = [
+        "wt",
+        "switch",
+        "--create",
+        "--no-cd",
+        "--no-hooks",
+        "--yes",
+        "--base",
+        base.clone(),
+    ]
+    if !directory.is_empty() {
+        args.push("--path")
+        args.push(directory.clone())
+    }
+    args.push(branch.clone())
+    let cmd = std.sys.command(args[0].clone())
+    for i in 1..args.len() {
+        std.sys.arg(mut cmd, args[i].clone())
+    }
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.MergeStdout
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind, .. } => {
+            kata_start_warn("could not run wt: ${std.sys.IoKind.message(kind)}")
+            return 127
+        },
+    }
+    let wt_output = kata.common.chomp(out.stdout)
+    let status_ok = kata.runner.is_success(out.status) && !out.timed_out
+    if status_ok {
+        if !wt_output.is_empty() {
+            kata_start_line(wt_output)?
+        }
+        return 0
+    }
+    let status = kata.runner.exit_code(out.status)
+    let worktree = kata.common.worktree_of(primary, branch)?
+    if !directory.is_empty() || existed || !kata_start_ref_exists(".", branch) ||
+        !worktree.is_empty() {
+        if !wt_output.is_empty() {
+            kata_start_warn(wt_output)
+        }
+        return status
+    }
+    if !(wt_output.contains("could not create leading directories") ||
+        wt_output.contains("Permission denied")) {
+        if !wt_output.is_empty() {
+            kata_start_warn(wt_output)
+        }
+        return status
+    }
+    let xdg = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? ""
+    let data_home = if !xdg.is_empty() {
+        xdg.clone()
+    } else {
+        let home = std.sys.Env.var("HOME") ?? ""
+        let out = home.clone()
+        out.push("/.local/share")
+        out
+    }
+    let relative = if primary.starts_with("/") {
+        primary[1..].clone()
+    } else {
+        primary.clone()
+    }
+    let fallback = ""
+    fallback.push(data_home)
+    fallback.push("/worktrees/")
+    fallback.push(relative)
+    fallback.push("/")
+    fallback.push(branch.clone())
+    let deleted = kata_start_live(["git", "branch", "-D", "--", branch.clone()])
+    if !kata.runner.is_success(deleted) {
+        return status
+    }
+    let retry_args: Vec<str> = [
+        "wt",
+        "switch",
+        "--create",
+        "--no-cd",
+        "--no-hooks",
+        "--yes",
+        "--base",
+        base.clone(),
+    ]
+    retry_args.push("--path")
+    retry_args.push(fallback)
+    retry_args.push(branch.clone())
+    let retry = kata_start_live(retry_args)
+    if !kata.runner.is_success(retry) && kata_start_ref_exists(".", branch) &&
+        kata.common.worktree_of(primary, branch)?.is_empty() {
+        let _ = kata.runner.capture(["git", "branch", "-D", "--", branch.clone()])
+    }
+    kata.runner.exit_code(retry)
+}
+
+pub fn kata_record_owner(branch: str) -> bool needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Stdio,
+} {
+    let owner = std.sys.Env.var("PROJECT_OWNER") ?? ""
+    if owner.is_empty() {
+        if std.sys.Env.var_non_empty("OPENCODE_SESSION_ID").is_some() {
+            owner = "opencode"
+        } else if std.sys.Env.var_non_empty("CLAUDECODE").is_some() {
+            owner = "claude"
+        } else if std.sys.Env.var_non_empty("CODEX_THREAD_ID").is_some() {
+            owner = "codex"
+        } else {
+            return true
+        }
+    }
+    match kata.runner.capture([
+        "git",
+        "config",
+        "--local",
+        "branch.$branch.projectStarter",
+        owner,
+    ]) {
+        .Ok(out) => {
+            kata_start_err_raw(out.stderr)
+            kata_start_ok(out)
+        },
+        .Err(e) => {
+            kata_start_warn(kata.runner.describe(e))
+            false
+        },
+    }
+}
+
+pub fn kata_start_undo(
+    primary: str,
+    branch: str,
+    branch_existed: bool,
+    worktree_existed: bool,
+) needs {
+    std.sys.Process,
+} fails { kata.common.Failure } {
+    if !worktree_existed {
+        let worktree = kata.common.worktree_of(primary, branch)?
+        if !worktree.is_empty() {
+            let removed = match kata.runner.capture([
+                "wt",
+                "-C",
+                primary.clone(),
+                "remove",
+                "--foreground",
+                "--no-hooks",
+                "--yes",
+                "--force",
+                "--no-delete-branch",
+                branch.clone(),
+            ]) {
+                .Ok(out) => kata_start_ok(out),
+                .Err(_) => false,
+            }
+            if !removed {
+                let _ = kata.runner.capture([
+                    "git",
+                    "-C",
+                    primary.clone(),
+                    "worktree",
+                    "remove",
+                    "--force",
+                    worktree,
+                ])
+            }
+        }
+    }
+    if !branch_existed && kata.common.worktree_of(primary, branch)?.is_empty() &&
+        kata_start_ref_exists(primary, branch) {
+        let deleted = match kata.runner.capture([
+            "git",
+            "-C",
+            primary.clone(),
+            "branch",
+            "-D",
+            "--",
+            branch.clone(),
+        ]) {
+            .Ok(out) => kata_start_ok(out),
+            .Err(_) => false,
+        }
+        if !deleted {
+            let _ = kata.runner.capture([
+                "git",
+                "-C",
+                primary.clone(),
+                "update-ref",
+                "-d",
+                "refs/heads/$branch",
+            ])
+        }
+    }
+}
+
+pub fn kata_start_record(
+    primary: str,
+    branch: str,
+    branch_existed: bool,
+    worktree_existed: bool,
+    labels: Vec<(str, str)>,
+) needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kata.common.Failure } {
+    let failed = false
+    if !kata_record_owner(branch) {
+        failed = true
+    }
+    let i: u64 = 0
+    while failed == false && i < labels.len() {
+        let key = labels[i].0
+        let value = labels[i].1
+        let ok = match kata.runner.capture([
+            "git",
+            "config",
+            "--local",
+            "branch.$branch.$key",
+            value.clone(),
+        ]) {
+            .Ok(out) => {
+                kata_start_err_raw(out.stderr)
+                kata_start_ok(out)
+            },
+            .Err(e) => {
+                kata_start_warn(kata.runner.describe(e))
+                false
+            },
+        }
+        if !ok {
+            failed = true
+        }
+        i += 1
+    }
+    if failed {
+        kata_start_undo(primary, branch, branch_existed, worktree_existed)?
+        let remaining = ""
+        let removals = ""
+        if !worktree_existed {
+            let worktree = kata.common.worktree_of(primary, branch)?
+            if !worktree.is_empty() {
+                remaining = "the worktree at $worktree"
+                removals = "git -C ${kata_start_bash_quote(primary)} worktree remove --force ${kata_start_bash_quote(worktree)}"
+            }
+        }
+        if !branch_existed && kata_start_ref_exists(primary, branch) {
+            if !remaining.is_empty() {
+                remaining.push(" and ")
+            }
+            remaining.push("the branch $branch")
+            let command = "git -C ${kata_start_bash_quote(primary)} branch -D -- ${kata_start_bash_quote(branch)}"
+            if !removals.is_empty() {
+                removals.push("; ")
+            }
+            removals.push(command)
+        }
+        if !remaining.is_empty() {
+            kata.common.error("Could not record the labels for $branch. Still present from this command: $remaining. Remove with: $removals. Fix the Git config failure and run kata start again.")?
+        }
+        if !branch_existed && !worktree_existed {
+            kata.common.error("Could not record the labels for $branch, so the worktree and branch this command created were removed. Fix the Git config failure and run kata start again.")?
+        }
+        kata.common.error("Could not record the labels for $branch, so only state this command created was removed. Fix the Git config failure and run kata start again.")?
+    }
+}
+
+pub fn kata_start_worktree_record(
+    primary: str,
+    branch: str,
+    base: str,
+    directory: str = "",
+    labels: Vec<(str, str)> = [],
+) -> u8 needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Stdio,
+} fails { kata.common.Failure } {
+    let branch_existed = kata_start_ref_exists(".", branch)
+    let worktree_existed = !kata.common.worktree_of(primary, branch)?.is_empty()
+    let status = kata_start_worktree(primary, branch, base, directory)?
+    if status != 0 {
+        return status
+    }
+    kata_start_record(primary, branch, branch_existed, worktree_existed, labels)?
+    0
+}
+
+priv fn kata_start_ref_exists(dir: str, branch: str) -> bool needs { std.sys.Process } {
+    match kata.runner.capture([
+        "git",
+        "-C",
+        dir.clone(),
+        "show-ref",
+        "--verify",
+        "--quiet",
+        "refs/heads/$branch",
+    ]) {
+        .Ok(out) => kata_start_ok(out),
+        .Err(_) => false,
+    }
+}
+
+priv fn kata_start_valid_owner(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 {
+        return false
+    }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(std.text.is_ascii_alnum(b) || b == '_' || b == '.' || b == '@' || b == '-') {
+            return false
+        }
+    }
+    true
+}
+
+priv fn kata_start_valid_task(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let after_hyphen = true
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '-' {
+            if after_hyphen {
+                return false
+            }
+            after_hyphen = true
+        } else if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+            after_hyphen = false
+        } else {
+            return false
+        }
+    }
+    !after_hyphen
+}
+
+priv fn kata_start_exact_remote_ref(stdout: str, ref: str) -> str {
+    let found = ""
+    for line in stdout.lines() {
+        let fields = line.split_whitespace()
+        if fields.len() >= 2 && fields[1] == ref {
+            if !found.is_empty() {
+                found.push("\n")
+            }
+            found.push(fields[0])
+        }
+    }
+    found
+}
+
+priv fn kata_start_bash_quote(s: str) -> str {
+    let has_control = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b == 127 {
+            has_control = true
+        }
+    }
+    let out = ""
+    if has_control {
+        out.push("$'")
+        for i in 0..s.len() {
+            let b = s.byte(i)
+            if b == '\n' {
+                out.push("\\n")
+            } else if b == '\r' {
+                out.push("\\r")
+            } else if b == '\t' {
+                out.push("\\t")
+            } else if b == '\\' || b == '\'' {
+                out.push("\\")
+                out.push_byte(b)
+            } else if b < 32 || b == 127 {
+                out.push("\\x")
+                std.text.push_hex_u64(mut out, b.to_u64(), 2)
+            } else if b >= 128 {
+                let n = std.text.scalar_len(b)
+                out.push(s[i..i + n])
+            } else {
+                out.push_byte(b)
+            }
+        }
+        out.push("'")
+        return out
+    }
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 128 {
+            let n = std.text.scalar_len(b)
+            out.push(s[i..i + n])
+            i += n
+        } else {
+            let safe = std.text.is_ascii_alnum(b) ||
+                b == '#' ||
+                b == '%' ||
+                b == '+' ||
+                b == '-' ||
+                b == '.' ||
+                b == '/' ||
+                b == ':' ||
+                b == '=' ||
+                b == '@' ||
+                b == '_' ||
+                b == '~'
+            if safe && !(b == '~' && i == 0) {
+                out.push_byte(b)
+            } else {
+                out.push("\\")
+                out.push_byte(b)
+            }
+            i += 1
+        }
+    }
+    out
+}
