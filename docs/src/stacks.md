@@ -11,7 +11,8 @@ flowchart TD
     pipelines["Each layer gets its own No Mistakes pipeline run"]
     restack["A changed lower layer sends higher layers back to restack"]
     prs["Each layer holds one pull request aimed at the layer below"]
-    verify["GitHub Verify runs on pull requests aimed at the default branch"]
+    verify["GitHub Verify runs only on pull requests aimed at the default branch"]
+    protect["Landing runs kiwari protect --passed on every reviewed head"]
     truth["Stack view reads every layer and its pull request state"]
     landall["Land merges the whole stack from the reviewed heads"]
 
@@ -25,9 +26,11 @@ flowchart TD
     pipelines --> restack
     restack --> order
     prs --> truth
-    truth --> landall
+    truth --> protect
+    protect --> landall
     prs -.-> g1
     g1 -.-> verify
+    g1 -.-> protect
 
 ```
 
@@ -39,8 +42,8 @@ flowchart TD
 | Stack view and restack | Layers below and above are listed, and a layer rebases onto the one below | [stack.blood](../../src/stack.blood) |
 | Layer submit | Each layer submits against its parent branch once the layer below is pushed | [submit.blood](../../src/submit.blood) |
 | Stack guide | The agent's stacking rules live with the other delivery guides | [stack.md](../../skills/kata/references/stack.md) |
-| Landing together | All reviewed heads merge as one stack, one squashed commit per layer | [land.blood](../../src/land.blood) |
-| GitHub Verify | The reusable Kiwari workflow runs when a pull request targets the default branch | [kiwari-pr.yml](../../.github/workflows/kiwari-pr.yml) |
+| Landing together | All reviewed heads merge as one stack, one squashed commit per layer, once protect --passed passes for every head | [land.blood](../../src/land.blood) |
+| GitHub Verify | The reusable Kiwari workflow runs only when a pull request targets the default branch, so upper layers get no Verify run | [kiwari-pr.yml](../../.github/workflows/kiwari-pr.yml) |
 
 ## Layer start
 
@@ -76,13 +79,13 @@ A stack lands only from its top layer, which is why lower layers refuse to merge
 - **What goes in:** every layer's pull request number and reviewed head, bottom to top.
 - **What comes out:** all layers merged together, one squashed commit per layer.
 - **Who uses it:** the agent once every layer has passed, or the person reviewing first.
-- **What it relies on:** no pull request sitting above the top head when landing begins.
+- **What it relies on:** `kiwari protect --passed` passing for every reviewed head, and no pull request sitting above the top head when landing begins. An upper head whose Verify was skipped fails that check, even after its pipeline passes.
 
 ## Gaps
 
 | Gap | What it costs you | A way to close it |
 | --- | --- | --- |
-| Upper layers get no GitHub Verify run | Only the bottom layer carries that check, so upper layers rest on their pipeline runs alone | Widen the workflow condition in kiwari-pr.yml to layered pull requests |
+| Upper layers get no GitHub Verify run | The whole stack cannot land: protect --passed fails on an upper reviewed head, even after its pipeline reports passed | Proposed in [issue 20](https://github.com/Cody-W-Tucker/kiwari/issues/20): run No Mistakes on each layer and verify the combined stack before merging; not implemented |
 
-The pipeline still checks every layer, and landing checks every reviewed head.
-What is missing is specifically the GitHub Verify job, whose condition names the default branch.
+A pipeline pass is not enough to land.
+Landing runs protect --passed on every reviewed head, and a head whose Verify was skipped fails that gate and blocks the whole stack.
