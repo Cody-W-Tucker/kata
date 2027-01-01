@@ -34,17 +34,17 @@ priv fn remove_warn(message: str) needs { std.sys.Stdio } {
 priv fn remove_capture(
     argv: [str],
 ) -> Option<str> needs { std.sys.Process, std.sys.Stdio } {
-    match kata.runner.capture(argv) {
+    match kata.runner.capture_lossy_utf8_with_status(argv) {
         .Ok(out) => {
             remove_err_raw(out.stderr)
-            if kata.runner.is_success(out.exit) && !out.timed_out {
-                .Some(kata.common.chomp(out.stdout))
+            if kata.runner.exited_zero(out.exit) && !out.timed_out {
+                .Some(kata.common.strip_trailing_newlines(out.stdout))
             } else {
                 .None
             }
         },
         .Err(e) => {
-            remove_warn(kata.runner.describe(e))
+            remove_warn(kata.runner.format_process_error(e))
             .None
         },
     }
@@ -53,14 +53,14 @@ priv fn remove_capture(
 priv fn remove_run_to_stderr(
     argv: [str],
 ) -> bool needs { std.sys.Process, std.sys.Stdio } {
-    match kata.runner.capture(argv) {
+    match kata.runner.capture_lossy_utf8_with_status(argv) {
         .Ok(out) => {
             remove_err_raw(out.stdout)
             remove_err_raw(out.stderr)
-            kata.runner.is_success(out.exit) && !out.timed_out
+            kata.runner.exited_zero(out.exit) && !out.timed_out
         },
         .Err(e) => {
-            remove_warn(kata.runner.describe(e))
+            remove_warn(kata.runner.format_process_error(e))
             false
         },
     }
@@ -109,27 +109,27 @@ priv fn remove_has_merged_head(text: str, sha: str) -> bool {
     false
 }
 
-pub fn kata_remove(args: [str]) -> u8 needs {
+pub fn remove_branch_and_worktree_if_fully_merged(args: [str]) -> u8 needs {
     std.sys.Clock,
     std.sys.Fs,
     std.sys.Process,
     std.sys.Stdio,
 } fails { kata.common.Failure } {
     if args.len() != 2 {
-        kata.common.error(kata.common.usage("remove"))?
+        kata.common.fail_with_message(kata.common.command_usage_or_empty("remove"))?
     }
     let branch = args[0].clone()
     let sha = args[1].clone()
     if branch.starts_with("-") || !remove_valid_sha(sha) {
-        kata.common.error(kata.common.usage("remove"))?
+        kata.common.fail_with_message(kata.common.command_usage_or_empty("remove"))?
     }
     let checked = remove_capture(["git", "check-ref-format", "refs/heads/$branch"])
     if checked is .None {
-        kata.common.error(kata.common.usage("remove"))?
+        kata.common.fail_with_message(kata.common.command_usage_or_empty("remove"))?
     }
-    epic_refuse_sprint(branch)?
-    let primary = kata.common.primary()?
-    let repo = kata.common.repo()?
+    reject_legacy_sprint_or_part_branch(branch)?
+    let primary = kata.common.primary_checkout_path()?
+    let repo = kata.common.origin_owner_and_repo()?
     let encoded = remove_uri(branch)
     let owner = repo.split("/")[0]
     let url = "repos/$repo/pulls?state=closed&head=$owner:$encoded&per_page=100"
@@ -150,7 +150,7 @@ pub fn kata_remove(args: [str]) -> u8 needs {
             message: "No merged PR from $branch has the head $sha, so nothing was removed; ask the person before removing it.",
         }
     }
-    let worktree = kata.common.worktree_of(primary, branch)?
+    let worktree = kata.common.branch_worktree_path_or_empty(primary, branch)?
     if worktree.is_empty() {
         fail kata.common.Failure {
             message: "No worktree has $branch checked out.",
@@ -161,8 +161,8 @@ pub fn kata_remove(args: [str]) -> u8 needs {
             message: "$branch is checked out in the primary checkout; switch it to the default branch first.",
         }
     }
-    let lock = kata.common.worktree_lock(worktree)?
-    defer kata.common.worktree_unlock(move lock)
+    let lock = kata.common.wait_for_worktree_lock(worktree)?
+    defer kata.common.release_worktree_lock(move lock)
     let tip = match remove_capture([
         "git",
         "-C",
@@ -178,7 +178,7 @@ pub fn kata_remove(args: [str]) -> u8 needs {
         },
     }
     if tip != sha {
-        let present = match kata.runner.capture([
+        let present = match kata.runner.capture_lossy_utf8_with_status([
             "git",
             "-C",
             primary.clone(),
@@ -186,11 +186,11 @@ pub fn kata_remove(args: [str]) -> u8 needs {
             "-e",
             "${sha}^{commit}",
         ]) {
-            .Ok(out) => kata.runner.is_success(out.exit) && !out.timed_out,
+            .Ok(out) => kata.runner.exited_zero(out.exit) && !out.timed_out,
             .Err(_) => false,
         }
         if !present {
-            match kata.runner.capture([
+            match kata.runner.capture_lossy_utf8_with_status([
                 "git",
                 "-C",
                 primary.clone(),
@@ -204,7 +204,7 @@ pub fn kata_remove(args: [str]) -> u8 needs {
             }
         }
     }
-    let lacking = match kata.common.commits_lacking(primary, tip, sha) {
+    let lacking = match kata.common.tip_patches_missing_from_merged_head(primary, tip, sha) {
         .Some(lacking) => lacking,
         .None => fail kata.common.Failure {
             message: "Could not compare $branch at $tip with $sha, so nothing was removed; ask the person before removing it.",
@@ -261,7 +261,7 @@ pub fn kata_remove(args: [str]) -> u8 needs {
             message: "$branch gained commits while it was being removed, so the branch was kept; its worktree $worktree is gone. Look at them with git log $tip..$branch and ask the person.",
         },
     }
-    match kata.runner.capture([
+    match kata.runner.capture_lossy_utf8_with_status([
         "git",
         "-C",
         primary.clone(),

@@ -175,7 +175,7 @@ priv fn run_piped(
         })
 }
 
-pub fn capture(
+pub fn capture_lossy_utf8_with_status(
     argv: [str],
     options: Options = .{},
 ) -> Result<Completed, Error> needs { std.sys.Process } {
@@ -207,22 +207,22 @@ pub fn capture(
     })
 }
 
-pub fn check(
+pub fn capture_text_or_fail_on_nonzero(
     argv: [str],
     options: Options = .{},
 ) -> Result<Completed, Error> needs { std.sys.Process } {
-    let completed = match capture(argv, options) {
+    let completed = match capture_lossy_utf8_with_status(argv, options) {
         .Ok(completed) => completed,
         .Err(e) => return .Err(e),
     }
-    if is_success(completed.exit) && !completed.timed_out {
+    if exited_zero(completed.exit) && !completed.timed_out {
         .Ok(completed)
     } else {
         .Err(.Nonzero { argv: clone_argv(argv), result: completed })
     }
 }
 
-pub fn capture_bytes(
+pub fn capture_bytes_with_status(
     argv: [str],
     options: BytesOptions = .{},
 ) -> Result<CompletedBytes, Error> needs { std.sys.Process } {
@@ -254,22 +254,22 @@ pub fn capture_bytes(
     })
 }
 
-pub fn check_bytes(
+pub fn capture_bytes_or_fail_on_nonzero(
     argv: [str],
     options: BytesOptions = .{},
 ) -> Result<CompletedBytes, Error> needs { std.sys.Process } {
-    let completed = match capture_bytes(argv, options) {
+    let completed = match capture_bytes_with_status(argv, options) {
         .Ok(completed) => completed,
         .Err(e) => return .Err(e),
     }
-    if is_success(completed.exit) && !completed.timed_out {
+    if exited_zero(completed.exit) && !completed.timed_out {
         .Ok(completed)
     } else {
         .Err(.NonzeroBytes { argv: clone_argv(argv), result: completed })
     }
 }
 
-pub fn inherit(
+pub fn run_with_inherited_stdio(
     argv: [str],
     cwd: Option<str> = .None,
 ) -> Result<std.sys.Exit, Error> needs { std.sys.Process } {
@@ -297,7 +297,7 @@ pub fn inherit(
     .Ok(exit)
 }
 
-pub fn is_success(exit: std.sys.Exit) -> bool {
+pub fn exited_zero(exit: std.sys.Exit) -> bool {
     match exit {
         .Code { code } => code == 0,
         .Signal { .. } => false,
@@ -305,7 +305,7 @@ pub fn is_success(exit: std.sys.Exit) -> bool {
     }
 }
 
-pub fn exit_code(exit: std.sys.Exit) -> u8 {
+pub fn shell_exit_code(exit: std.sys.Exit) -> u8 {
     match exit {
         .Code { code } => code,
         .Signal { number } => 128 + number,
@@ -313,7 +313,7 @@ pub fn exit_code(exit: std.sys.Exit) -> u8 {
     }
 }
 
-priv fn command_name(argv: Vec<str>) -> str {
+priv fn command_display_name(argv: Vec<str>) -> str {
     if argv.is_empty() {
         "command"
     } else {
@@ -321,7 +321,7 @@ priv fn command_name(argv: Vec<str>) -> str {
     }
 }
 
-priv fn status_label(exit: std.sys.Exit) -> str {
+priv fn format_exit_status(exit: std.sys.Exit) -> str {
     match exit {
         .Code { code } => "exit $code",
         .Signal { number } => "signal $number",
@@ -329,20 +329,20 @@ priv fn status_label(exit: std.sys.Exit) -> str {
     }
 }
 
-pub fn describe(error: Error) -> str {
+pub fn format_process_error(error: Error) -> str {
     match error {
         .EmptyArgv => "empty command",
         .Spawn { argv, cause } => {
-            let name = command_name(argv)
+            let name = command_display_name(argv)
             "could not run $name: $cause"
         },
         .Stdin { argv, cause } => {
-            let name = command_name(argv)
+            let name = command_display_name(argv)
             "could not write to $name: $cause"
         },
         .Nonzero { argv, result } => {
-            let name = command_name(argv)
-            let label = status_label(result.exit)
+            let name = command_display_name(argv)
+            let label = format_exit_status(result.exit)
             let detail = result.stderr.trim()
             if detail.is_empty() {
                 "$name failed ($label)"
@@ -351,8 +351,8 @@ pub fn describe(error: Error) -> str {
             }
         },
         .NonzeroBytes { argv, result } => {
-            let name = command_name(argv)
-            let label = status_label(result.exit)
+            let name = command_display_name(argv)
+            let label = format_exit_status(result.exit)
             let detail = std.sys.decode_utf8_lossy(result.stderr).trim()
             if detail.is_empty() {
                 "$name failed ($label)"
