@@ -95,60 +95,20 @@ priv fn dispatch(args: [str]) -> u8 needs {
                 guide(rest)?
             }
         },
-        "start" => {
+        "start" | "stack" | "epic" | "submit" | "status" | "land" | "remove" => {
             if !rest.is_empty() && (rest[0] == "--help" || rest[0] == "-h") {
                 out("${kata.common.usage(command)}\n")?
                 0
             } else {
-                kata_start(rest)?
-            }
-        },
-        "stack" => {
-            if !rest.is_empty() && (rest[0] == "--help" || rest[0] == "-h") {
-                out("${kata.common.usage(command)}\n")?
-                0
-            } else {
-                stack(rest)?
-            }
-        },
-        "epic" => {
-            if !rest.is_empty() && (rest[0] == "--help" || rest[0] == "-h") {
-                out("${kata.common.usage(command)}\n")?
-                0
-            } else {
-                epic(rest)?
-            }
-        },
-        "submit" => {
-            if !rest.is_empty() && (rest[0] == "--help" || rest[0] == "-h") {
-                out("${kata.common.usage(command)}\n")?
-                0
-            } else {
-                kata_submit(rest)?
-            }
-        },
-        "status" => {
-            if !rest.is_empty() && (rest[0] == "--help" || rest[0] == "-h") {
-                out("${kata.common.usage(command)}\n")?
-                0
-            } else {
-                status(rest)?
-            }
-        },
-        "land" => {
-            if !rest.is_empty() && (rest[0] == "--help" || rest[0] == "-h") {
-                out("${kata.common.usage(command)}\n")?
-                0
-            } else {
-                kata_land(rest)?
-            }
-        },
-        "remove" => {
-            if !rest.is_empty() && (rest[0] == "--help" || rest[0] == "-h") {
-                out("${kata.common.usage(command)}\n")?
-                0
-            } else {
-                kata_remove(rest)?
+                match command {
+                    "start" => kata_start(rest)?,
+                    "stack" => stack(rest)?,
+                    "epic" => epic(rest)?,
+                    "submit" => kata_submit(rest)?,
+                    "status" => status(rest)?,
+                    "land" => kata_land(rest)?,
+                    _ => kata_remove(rest)?,
+                }
             }
         },
         "help" | "--help" | "-h" => {

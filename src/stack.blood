@@ -1012,7 +1012,10 @@ pub fn stack_print_prs(
                 } else {
                     match stack_pr_line(pr, layer) {
                         .Some(line) => emit("$line\n")?,
-                        .None => (),
+                        .None => {
+                            emit("  $layer: PR unknown (GitHub query failed)\n")?
+                            head_failed = true
+                        },
                     }
                 }
             },

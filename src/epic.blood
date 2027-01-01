@@ -399,7 +399,7 @@ pub fn kata_epic_print_tasks(
                     }
                 }
             },
-            .None => {},
+            .None => unreadable = true,
         }
     }
     tasks.sort()

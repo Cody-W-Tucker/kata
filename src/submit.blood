@@ -294,6 +294,7 @@ priv fn kata_submit_locked(
 } fails { kata.common.Failure } {
     let lock = kata.common.worktree_lock(root.clone())?
     defer kata.common.worktree_unlock(move lock)
+    kata.common.rebase_guard(root.clone())?
     let branch_run = kata_submit_run(
         ["git", "symbolic-ref", "--short", "--quiet", "HEAD"],
         kata_submit_opts(root.clone()),
