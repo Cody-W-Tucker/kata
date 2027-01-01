@@ -15,18 +15,79 @@
 
     let
       inherit (inputs.nixpkgs) lib;
-      supportedSystems = [
-        "x86_64-linux"
-        "aarch64-linux"
-      ];
-      scriptDir = ./scripts;
+      hashes = {
+        x86_64-linux = "sha256-Y0cJpd89zqC2kirW1IxCbP6SmH8UV8ShPmeKtJFc8as=";
+        aarch64-linux = "sha256-23VckSod5UFSuhy3vrzAz3JmNWQW308p5lDfO66Wo4c=";
+      };
+      installPhase = builtins.readFile ./install-compiler.sh;
+      buildPhase = builtins.readFile ./build.sh;
       loadWorkarounds =
         if builtins.pathExists ./workarounds.nix then import ./workarounds.nix else _: { };
       needs = if builtins.pathExists ./needs.nix then import ./needs.nix else { };
-      perSystem = lib.genAttrs supportedSystems (
-        system:
+      scriptDir = ./scripts;
+      perSystem = lib.mapAttrs (
+        system: hash:
         let
           pkgs = inputs.nixpkgs.legacyPackages.${system};
+          arch = if system == "aarch64-linux" then "arm64" else "x86_64";
+          blood = pkgs.stdenvNoCC.mkDerivation (
+            final:
+            let
+              archive = pkgs.fetchurl {
+                url = "https://github.com/anomalyco/blood/releases/download/v${final.version}/blood-${final.version}-linux-${arch}.tar.gz";
+                inherit hash;
+              };
+            in
+            {
+              pname = "blood";
+              version = "0.0.30";
+              src = archive;
+              nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+              dontUnpack = true;
+              dontStrip = true;
+              KATA_OUT = builtins.placeholder "out";
+              KATA_ARCHIVE = "${archive}";
+              inherit installPhase;
+            }
+          );
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.gawk
+            pkgs.gh
+            pkgs.gh-stack
+            pkgs.git
+            pkgs.gnugrep
+            pkgs.gnused
+            pkgs.jq
+            inputs.kiwari.packages.${system}.kiwari
+            pkgs.nix
+            pkgs.util-linux
+            pkgs.worktrunk
+          ];
+          legacy = pkgs.callPackage ./package.nix {
+            inherit (inputs.kiwari.packages.${system}) kiwari;
+          };
+          kata = pkgs.stdenvNoCC.mkDerivation {
+            pname = "kata";
+            version = "0.1.0";
+            src = self;
+            nativeBuildInputs = [
+              blood
+              pkgs.clang
+              pkgs.makeWrapper
+            ];
+            BLOOD_CPU = "generic";
+            KATA_OUT = builtins.placeholder "out";
+            KATA_GUIDES = "${self}/skills/kata";
+            KATA_RUNTIME_PATH = lib.makeBinPath runtimeInputs;
+            KATA_LEGACY_BASH = "${legacy}/bin/kata";
+            inherit buildPhase;
+            dontInstall = true;
+            meta = {
+              description = "How work moves from a goal to a merged change";
+              license = lib.licenses.mpl20;
+            };
+          };
           lint = pkgs.writeShellApplication {
             name = "lint";
             runtimeInputs = [
@@ -67,9 +128,6 @@
               };
             };
           };
-          kata = pkgs.callPackage ./package.nix {
-            inherit (inputs.kiwari.packages.${system}) kiwari;
-          };
         in
         {
           inherit formatter;
@@ -82,13 +140,13 @@
           };
 
           checks = {
+            inherit kata;
             kiwari = pkgs.runCommandLocal "kiwari-lint" { } ''
               cd ${self}
               ${inputs.kiwari.packages.${system}.lint}/bin/lint
               touch $out
             '';
             formatting = formatter.check self;
-            inherit kata;
           }
           // inputs.kiwari.lib.workaroundChecks {
             inherit pkgs needs;
@@ -97,18 +155,27 @@
           };
 
           devShells.default = pkgs.mkShellNoCC {
-            shellHook = ''
-              ${inputs.kiwari.packages.${system}.tools}/bin/kiwari open bash nix
-            '';
-
             packages = [
               kata
+              blood
+              pkgs.clang
+              pkgs.git
               inputs.kiwari.packages.${system}.tools
               pkgs.shellcheck
             ];
+
+            env = {
+              KATA_GUIDES = "${./skills/kata}";
+              KATA_LEGACY_BASH = "${legacy}/bin/kata";
+            };
+
+            shellHook = ''
+              ${inputs.kiwari.packages.${system}.tools}/bin/kiwari open bash nix
+              bash ${./link-skills.sh} ${blood}/bin/share/skill
+            '';
           };
         }
-      );
+      ) hashes;
       output = name: lib.mapAttrs (_: outputs: outputs.${name}) perSystem;
     in
     {
