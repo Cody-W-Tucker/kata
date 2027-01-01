@@ -110,7 +110,7 @@ pub fn check(
 /// Run `argv` without a shell with standard input, output and error inherited.
 pub fn inherit(
     argv: [str],
-    options: Options = .{},
+    cwd: Option<str> = .None,
 ) -> Result<std.sys.Exit, Error> needs { std.sys.Process } {
     if argv.is_empty() {
         return .Err(.EmptyArgv)
@@ -120,7 +120,7 @@ pub fn inherit(
         raw_argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(arg)))
     }
     let raw = std.sys.RawCommand.new(raw_argv)
-    if options.cwd is .Some(dir) {
+    if cwd is .Some(dir) {
         std.sys.RawCommand.in_dir(mut raw, dir)
     }
     let spawn = std.sys.SpawnOptions {
