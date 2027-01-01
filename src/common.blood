@@ -314,10 +314,11 @@ pub fn rebase_guard() needs { std.sys.Process, std.sys.Fs } fails { Failure } {
         if !is_dir {
             continue
         }
-        let head = std.sys.Fs.read_text("$state_path/head-name") catch {
+        let raw_head = std.sys.Fs.read_text("$state_path/head-name") catch {
             std.sys.IoError { .. } => "this branch",
             std.Malformed { .. } => "this branch",
         }
+        let head = chomp(raw_head)
         let branch = if head.starts_with("refs/heads/") {
             head["refs/heads/".len()..head.len()].clone()
         } else {
