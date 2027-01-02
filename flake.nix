@@ -169,11 +169,18 @@
         }
       ) hashes;
       output = name: lib.mapAttrs (_: outputs: outputs.${name}) perSystem;
+      packages = output "packages";
+      skills = {
+        kata = ./skills/kata;
+      };
     in
     {
-      packages = output "packages";
+      inherit packages skills;
       checks = output "checks";
       devShells = output "devShells";
       formatter = output "formatter";
+      homeManagerModules.default = import ./nix/home-manager.nix {
+        inherit packages skills;
+      };
     };
 }
