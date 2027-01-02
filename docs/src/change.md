@@ -5,7 +5,10 @@ Kata carries the moves, No Mistakes carries the review, and GitHub holds the res
 
 ```mermaid
 flowchart TD
+    classDef gap stroke:#d33,stroke-width:3px,color:#d33
     person["Person asks for one change"]
+    hm["Home Manager module installs kata and appends delivery context to enabled harnesses"]
+    g1["GAP: path-valued harness context gets no kata append"]:::gap
     route["Agent reads the route guide and picks one pull request"]
     start["Start creates a named branch in a separate worktree"]
     work["Agent edits and commits only in that worktree"]
@@ -16,6 +19,10 @@ flowchart TD
     remove["Remove deletes the worktree and branch only when nothing is missing"]
     primary["Primary checkout stays untouched until land fast-forwards it"]
 
+    person --> hm
+    hm -->|"installs kata and seeds each enabled harness with the delivery instruction"| route
+    hm -.-> g1
+    g1 -.-> route
     person --> route
     route --> start
     start --> work
@@ -33,6 +40,7 @@ flowchart TD
 | Part | How it's set up now | Lives in |
 | --- | --- | --- |
 | Route guide | The agent reads the guide before writing, committing or merging | [route.md](../../skills/kata/references/route.md) |
+| Home Manager install | Enabling programs.kata installs kata and appends its context after each enabled harness's own | [home-manager.nix](../../nix/home-manager.nix) |
 | Start | A new branch is created from the latest default branch in its own worktree | [start.blood](../../src/start.blood) |
 | Submit | A committed branch goes to No Mistakes with the person's request as intent | [submit.blood](../../src/submit.blood) |
 | Pipeline | Review, tests, this manual, push, pull request and continuous checks form the run | [.no-mistakes.yaml](../../.no-mistakes.yaml) |
@@ -48,6 +56,16 @@ The route is chosen before the first write, so a change is never edited in the p
 - **What comes out:** one of three routes, with a stack or an epic only when its conditions hold.
 - **Who uses it:** every agent starting work, including subagents in their own worktrees.
 - **What it relies on:** repository protection, which rejects direct pushes to the default branch.
+
+## Home Manager install
+
+Enabling kata in Home Manager both installs the command and tells enabled harnesses to use kata for delivery.
+
+- **What goes in:** each enabled harness's existing lines context, where that harness offers a context option.
+- **What comes out:** kata installed, its context appended after lines context in opencode, claude-code, codex and antigravity-cli, and after kiwari's interactive context.
+- **Who uses it:** a harness the user enabled with a lines-valued context. A harness left disabled, or without the option, gets nothing appended.
+- **What you can change:** the wording in `programs.kata.context`, exported as `homeManagerModules.default`. The read-only `programs.kata.skills` names the kata skill directory.
+- **What it relies on:** that harness's Home Manager module being present. An empty context still installs kata but appends nothing.
 
 ## Start
 
@@ -93,6 +111,12 @@ Removal is deliberately the cautious end of the chain, because it deletes local 
 - **What comes out:** the worktree and branch deleted, with their local configuration section.
 - **Who uses it:** the agent, immediately after landing prints the removal commands.
 - **What it relies on:** GitHub confirming a merged pull request with that exact head.
+
+## Gaps
+
+| Gap | What it costs you | A way to close it |
+| --- | --- | --- |
+| Path-valued harness context cannot also take kata's appended lines | For opencode, claude-code, codex or antigravity-cli, evaluation conflicts or the append is lost | Decide whether path contexts are unsupported, skipped, or served from separate files |
 
 ## When work stops
 
